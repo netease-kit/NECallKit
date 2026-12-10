@@ -8,6 +8,6 @@
     "@ohos/hamock": "1.0.0"
   },
   "overrides": {
-    "@nimsdk/base": "10.9.50"
+    "@nimsdk/base": "10.9.90"
   }
 }

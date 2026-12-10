@@ -1,6 +1,6 @@
 {
   "name": "@yunxin/callkit_ui",
-  "version": "4.4.0",
+  "version": "4.8.9",
   "description": "CallKit UI API Documentation",
   "scripts": {
     "docs": "node docs/generate-docs.js"
@@ -10,5 +10,3 @@
     "typescript": "^5.0.0"
   }
 }
-
-

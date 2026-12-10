@@ -6,6 +6,7 @@
     "pages/SingleCallPage",
     "pages/SettingsPage",
     "pages/GroupCallSettingsPage",
-    "pages/IncomingCallBannerPage"
+    "pages/IncomingCallBannerPage",
+    "pages/AudioFloatWindowPage"
   ]
 }

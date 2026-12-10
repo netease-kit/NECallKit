@@ -7,11 +7,10 @@ import { CallManager } from '../impl/CallManager';
 import { NECallStatus } from '../CallDefine';
 import { setStateEventOnCallEnd } from '../data/Constants';
 import { NEEventNotify } from '../event/EventNotify';
-import router from '@ohos.router';
 import { CallMainWidget } from '../widget/CallMainWidget';
 import common from '@ohos.app.ability.common';
 import { CallUILog } from '../utils/CallUILog';
-import { NECallEndInfo, NECallEndReason, NEGroupCall, NEErrorCode } from '@yunxin/callkit';
+import { NECallEndInfo, NECallEndReason, NEGroupCall, NEErrorCode, NECallType } from '@yunxin/callkit';
 import { promptAction } from '@kit.ArkUI';
 import { ToastUtils } from '../utils/ToastUtils';
 import { PermissionUtils } from '../utils/PermissionUtils';
@@ -21,6 +20,11 @@ import { PermissionUtils } from '../utils/PermissionUtils';
  */
 interface ResourceWithId {
   id?: number;
+}
+
+interface CallMainPageRouteParams {
+  neCallRouteToken?: number;
+  neCallCallId?: string;
 }
 
 
@@ -33,6 +37,8 @@ interface ResourceWithId {
 @Component
 export struct CallMainPage {
   static TAG = "CallMainPage";
+  private routeCallId: string = '';
+  private routeToken?: number;
   private endCallback = (arg?: Record<string, Object>) => {
     CallUILog.info(CallMainPage.TAG, `[诊断] endCallback called, isActiveHangup=${CallState.instance.isActiveHangup}`);
     // 主动挂断由 CallManager.hangup() 处理页面关闭，跳过回调中的重复关闭
@@ -41,11 +47,17 @@ export struct CallMainPage {
       return;
     }
 
+    const info = arg?.['info'] as NECallEndInfo | undefined;
+    if (info && this.routeCallId.length > 0 && info.callId !== this.routeCallId) {
+      CallUILog.info(CallMainPage.TAG,
+        `endCallback: skip stale call end, expected=${this.routeCallId}, actual=${info.callId}`);
+      return;
+    }
+
     // 显示通话结束的 toast 提示
-    if (arg) {
+    if (arg && info) {
       let showToast = arg['showToast'] as boolean;
-      if (showToast && arg['info']) {
-        const info = arg['info'] as NECallEndInfo;
+      if (showToast) {
         const isGroupCall = CallState.instance.isGroupCall();
 
         // 群呼场景下，本端拒绝不显示 toast
@@ -79,6 +91,7 @@ export struct CallMainPage {
   private hasCheckedCallState: boolean = false; // 标志：onPageShow 首次检查用
 
   aboutToAppear(): void {
+    this.captureRouteSession();
     // 设置全屏和透明状态栏
     this.setFullScreenWithTransparentStatusBar();
 
@@ -87,6 +100,18 @@ export struct CallMainPage {
 
     // 请求媒体权限（与 Android BaseP2pCallFragment.onPermissionRequest 对齐）
     this.requestMediaPermissions();
+  }
+
+  private captureRouteSession(): void {
+    try {
+      const params = this.getUIContext().getRouter().getParams() as CallMainPageRouteParams | undefined;
+      this.routeCallId = params?.neCallCallId ?? '';
+      this.routeToken = params?.neCallRouteToken;
+      CallUILog.info(CallMainPage.TAG,
+        `captureRouteSession callId=${this.routeCallId}, routeToken=${this.routeToken ?? 'none'}`);
+    } catch (error) {
+      CallUILog.warn(CallMainPage.TAG, `captureRouteSession failed: ${String(error)}`);
+    }
   }
 
   /**
@@ -100,13 +125,17 @@ export struct CallMainPage {
       return;
     }
 
-    const callType = CallState.instance.callType;
-    const permissionCode = await PermissionUtils.requestMediaPermissions(context, callType);
+    const permissionCallType = CallState.instance.isGroupCall()
+      ? NECallType.VIDEO
+      : CallState.instance.callType;
+    const permissionCode = await PermissionUtils.requestMediaPermissions(context, permissionCallType);
     if (permissionCode !== NEErrorCode.SUCCESS) {
       CallUILog.warn(CallMainPage.TAG, `requestMediaPermissions: permission denied, code=${permissionCode}`);
-      PermissionUtils.showPermissionDeniedToast(context, permissionCode);
-      // 权限被拒绝时，不自动关闭页面（与 Android 行为一致）
-      // 用户可以继续操作，但某些功能可能受限
+      PermissionUtils.showPermissionDeniedGuidance(context, permissionCode, () => {
+        CallManager.instance.hangup().catch((error: Error) => {
+          CallUILog.error(CallMainPage.TAG, `requestMediaPermissions: hangup failed, error=${String(error)}`);
+        });
+      });
     } else {
       CallUILog.info(CallMainPage.TAG, 'requestMediaPermissions: permission granted');
     }
@@ -318,34 +347,6 @@ export struct CallMainPage {
       return;
     }
 
-    // 设置标志，防止重复调用
-    this.isClosing = true;
-
-    // 清除保存的路由信息
-    CallManager.instance.clearPreviousRoute();
-
-    // 检查路由栈长度，决定返回方式
-    // router.getLength() 返回路由栈中的页面数量（字符串类型）
-    // 如果只有当前页面（length <= 1），back() 会导致应用退出
-    const routerLengthStr = router.getLength();
-    const routerLength = parseInt(routerLengthStr, 10) || 0;
-    CallUILog.info(CallMainPage.TAG, `关闭通话页面，路由栈长度=${routerLength}`);
-
-    if (routerLength > 1) {
-      // 有上一页，直接返回
-      router.back();
-    } else {
-      // 没有上一页（可能是从通知直接打开）
-      // 尝试返回到路由栈中的第一页（通常是应用首页）
-      CallUILog.info(CallMainPage.TAG, `没有上一页，尝试返回到路由栈底部`);
-      try {
-        // 使用 router.clear() 清空路由栈并返回到入口页面
-        router.clear();
-      } catch (error) {
-        CallUILog.error(CallMainPage.TAG, `router.clear() 失败: ${String(error)}`);
-        // 如果 clear 失败，尝试 back()
-        router.back();
-      }
-    }
+    this.isClosing = CallManager.instance.closeCallingPage(this.routeToken);
   }
 }

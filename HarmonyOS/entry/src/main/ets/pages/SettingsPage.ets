@@ -5,6 +5,8 @@ import { NECallUI } from '@yunxin/callkit_ui';
 import promptAction from '@ohos.promptAction';
 import { UserModel } from '../viewmodel/UserModel';
 
+const DEMO_INCOMING_BACKGROUND_URL: string = 'https://picsum.photos/id/1018/900/1600.jpg';
+
 @Entry
 @Component
 export struct SettingPage {
@@ -37,6 +39,10 @@ export struct SettingPage {
       NECallUI.getInstance().enableIncomingBanner(settings.enableIncomingBanner);
       this.settingsModel.enableCallToast = settings.enableCallToast;
       NECallUI.getInstance().enableCallToast(settings.enableCallToast);
+      this.settingsModel.enableFloatingWindow = settings.enableFloatingWindow;
+      NECallUI.getInstance().enableFloatingWindow(settings.enableFloatingWindow);
+      this.settingsModel.enableFloatingWindowOutOfApp = settings.enableFloatingWindowOutOfApp;
+      NECallUI.getInstance().enableFloatingWindowOutOfApp(settings.enableFloatingWindowOutOfApp);
       this.settingsModel.pushEnabled = settings.pushEnabled;
       this.settingsModel.pushTitle = settings.pushTitle;
       this.settingsModel.pushContent = settings.pushContent;
@@ -105,6 +111,31 @@ export struct SettingPage {
       console.error(`[${this.TAG}] applySelfInfo error:`, error);
       promptAction.showToast({ message: '设置失败，请查看日志' });
     }
+  }
+
+  applyLocalIncomingBackground(): void {
+    NECallUI.getInstance().setDynamicUIConfig({
+      incomingCallBackground: {
+        type: 'resource',
+        resource: $r('app.media.custom_answer_bg_local')
+      }
+    });
+    promptAction.showToast({ message: '已设置本地风景图，下一次来电页生效' });
+  }
+
+  applyUrlIncomingBackground(): void {
+    NECallUI.getInstance().setDynamicUIConfig({
+      incomingCallBackground: {
+        type: 'url',
+        url: DEMO_INCOMING_BACKGROUND_URL
+      }
+    });
+    promptAction.showToast({ message: '已设置 URL 风景图，下一次来电页生效' });
+  }
+
+  clearIncomingBackground(): void {
+    NECallUI.getInstance().setDynamicUIConfig(null);
+    promptAction.showToast({ message: '已清空来电背景' });
   }
 
 
@@ -252,6 +283,22 @@ export struct SettingPage {
               })
           }
 
+          SettingRow({ label: "开启应用内小窗" }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.settingsModel.enableFloatingWindow })
+              .onChange((isOn: boolean) => {
+                this.settingsModel.enableFloatingWindow = isOn;
+                NECallUI.getInstance().enableFloatingWindow(isOn);
+              })
+          }
+
+          SettingRow({ label: "开启应用外小窗" }) {
+            Toggle({ type: ToggleType.Switch, isOn: this.settingsModel.enableFloatingWindowOutOfApp })
+              .onChange((isOn: boolean) => {
+                this.settingsModel.enableFloatingWindowOutOfApp = isOn;
+                NECallUI.getInstance().enableFloatingWindowOutOfApp(isOn);
+              })
+          }
+
           // 是否显示通话流程 toast
           SettingRow({ label: "显示通话提示Toast" }) {
             Toggle({ type: ToggleType.Switch, isOn: this.settingsModel.enableCallToast })
@@ -260,6 +307,20 @@ export struct SettingPage {
                 NECallUI.getInstance().enableCallToast(isOn);
               })
           }
+
+          this.SectionTitle('来电背景测试')
+
+          this.LinkRow('使用本地风景图', () => {
+            this.applyLocalIncomingBackground();
+          })
+
+          this.LinkRow('使用 URL 风景图', () => {
+            this.applyUrlIncomingBackground();
+          })
+
+          this.LinkRow('清空来电背景', () => {
+            this.clearIncomingBackground();
+          })
 
           // ========== 用户信息设置（Demo） ==========
           this.SectionTitle('用户信息（Demo）')

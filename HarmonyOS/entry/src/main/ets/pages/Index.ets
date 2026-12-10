@@ -54,8 +54,8 @@ export async function copyFaceUnityModels(context: Context) {
 struct Index {
   @State message: string = 'Hello World';
   @State loginStatus: string = 'loginStatus:init';
-  @State accountId: string = 'wulei04';
-  @State token: string = 'wulei04';
+  @State accountId: string = 'user1';
+  @State token: string = 'token1';
   @State isAutoLogging: boolean = false;
 
   getUserModel(): UserModel {

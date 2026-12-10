@@ -9,6 +9,7 @@ import {
   NEInviteInfo,
   NECallInfo,
   NECallTypeChangeInfo,
+  NECallSwitchState,
   NERecordConfig,
   NECallParticipant,
   NEInviteStatus,
@@ -21,6 +22,7 @@ import {
   GroupCallMember,
   GroupCallHangupEvent,
   GroupCallEndEvent,
+  NEGroupRtcInfo,
   NEGroupHangupReason
 } from '@yunxin/callkit/src/main/ets/api/NEGroupCallInfo';
 import { NEEventNotify } from '../event/EventNotify';
@@ -30,8 +32,10 @@ import {
   setStateEventOnCallEnd,
   setStateEventRefreshTiming,
   setStateEventOnCallBegin,
+  setStateEventOnCallTypeChange,
   speakingStateChangedEvent
 } from '../data/Constants';
+import { callStateCleanedEvent } from './CallStateLifecycleEvents';
 import {
   NECallRole,
   NECallStatus,
@@ -40,8 +44,8 @@ import {
   NENetworkQuality,
 } from '../CallDefine';
 import { User } from '../data/User';
-import { CallingBellFeature } from './CallingBellFeature';
 import { CallManager } from './CallManager';
+import { NECallFloatingController } from '../floating/NECallFloatingController';
 import { NimUtils } from '../utils/NimUtils';
 import { CallUILog } from '../utils/CallUILog';
 import { ToastUtils } from '../utils/ToastUtils';
@@ -55,6 +59,19 @@ export class CallState {
   private static readonly SPEAKER_ROUTE_RETRY_DELAY_MS = 150;
   private static _instance: CallState = new CallState();
   private _incomingTaskToken: number = 0;
+
+  private logRtcInfoForVerify(source: string, info: NECallInfo | null): void {
+    if (!info) {
+      CallUILog.info(CallState._tag, `[RTC_INFO] ${source}: info is null`);
+      return;
+    }
+    const rtcInfo = info.rtcInfo;
+    CallUILog.info(CallState._tag,
+      `[RTC_INFO] ${source}: callId=${info.callId}, channelId=${rtcInfo.channelId}, ` +
+        `hasToken=${rtcInfo.token ? 'true' : 'false'}, tokenLength=${rtcInfo.token.length}, ` +
+        `uid=${rtcInfo.uid.toString()}, cid=${rtcInfo.cid.toString()}`
+    );
+  }
 
   /**
    * 工厂方法，返回单例实例
@@ -114,6 +131,9 @@ export class CallState {
   enableIncomingBanner: boolean = false;
   isInNativeIncomingBanner: boolean = false;
   isStartForegroundService: boolean = false;
+  enableFloatingWindow: boolean = false;
+  enableFloatingWindowOutOfApp: boolean = false;
+  isOpenFloatWindow: boolean = false;
 
   // ========== 说话状态检测 (2.0.0+) ==========
   /**
@@ -150,6 +170,7 @@ export class CallState {
     onReceiveInvited: async (info: NEInviteInfo) => {
       CallUILog.info(CallState._tag, `onReceiveInvited(callerAccId:${info.inviter}, callType:${info.callType},callScene:${info.callScene}, participantCount:${info.participantCount}, extrainfo:${info.extraInfo}, globalInfo:${info.globalExtra})`);
       const incomingTaskToken = CallState.instance.beginIncomingTask();
+      CallState.instance.callId = info.callId;
 
       // 处理来电逻辑（先设置角色），传递群呼相关参数
       const handled = await CallState.instance.handleCallReceivedData(
@@ -166,9 +187,6 @@ export class CallState {
         return;
       }
 
-      // 启动铃声（角色已设置）
-      CallingBellFeature.instance.startRing();
-
       // 通知 CallManager 来电到达，由 CallManager 统一决策：横幅模式或直接跳转通话页
       NEEventNotify.getInstance().notify(setStateEventOnCallReceived, {});
     },
@@ -182,7 +200,7 @@ export class CallState {
       }
 
       // 停止铃声
-      CallingBellFeature.instance.stopRing();
+      await CallManager.instance.onCallEndedPresentation(false);
 
       // 如果是视频通话且摄像头已打开，关闭摄像头
       if (
@@ -207,11 +225,19 @@ export class CallState {
       }
       const eventData: Record<string, Object> = { 'info': info, 'showToast': showToast};
       NEEventNotify.getInstance().notify(setStateEventOnCallEnd, eventData);
+      await NECallFloatingController.getInstance().disposeForCallEnd(info.callId);
       CallState.instance.cleanState();
       CallState.instance.stopTimer();
     },
     onCallConnected: async (info: NECallInfo) => {
       CallUILog.info(CallState._tag, `onCallConnected(callId:${info.callId}, callType:${info.callType})`);
+      CallState.instance.logRtcInfoForVerify('onCallConnected.callback', info);
+      try {
+        const currentInfo = await NECallEngine.getInstance().getCallInfo();
+        CallState.instance.logRtcInfoForVerify('onCallConnected.getCallInfo', currentInfo);
+      } catch (error) {
+        CallUILog.warn(CallState._tag, `[RTC_INFO] onCallConnected.getCallInfo failed: ${JSON.stringify(error)}`);
+      }
 
       // 保存 callId（用于邀请新成员等操作）
       CallState.instance.callId = info.callId;
@@ -231,7 +257,7 @@ export class CallState {
         await CallManager.instance.openMicrophone();
       }
 
-      await CallingBellFeature.instance.stopRing();
+      await CallManager.instance.onCallConnectedPresentation();
 
       if (info.callType === NECallType.VIDEO) {
         CallState.instance.isEnableSpeaker = true;
@@ -255,6 +281,7 @@ export class CallState {
 
       NEEventNotify.getInstance().notify(setStateEvent, {});
       NEEventNotify.getInstance().notify(setStateEventOnCallBegin, {});
+      CallManager.instance.prepareAutoFloatWindowIfNeeded();
       // TODO: 更新原生状态
       // NECallKitPlatform.instance.updateCallStateToNative();
     },
@@ -262,8 +289,17 @@ export class CallState {
       CallUILog.info(CallState._tag,
         `[${CallState._tag}] onCallTypeChange(callType:${info.callType}, state:${info.state})`
       );
-      CallState.instance.callType = info.callType;
-      NEEventNotify.getInstance().notify(setStateEvent, {});
+      if (info.state === NECallSwitchState.AGREE) {
+        CallState.instance.callType = info.callType;
+        NEEventNotify.getInstance().notify(setStateEvent, {});
+        NEEventNotify.getInstance().notify(setStateEventOnCallTypeChange, {});
+        NECallFloatingController.getInstance().handleCallTypeChanged(
+          info.callId,
+          info.callType
+        ).then(() => {
+          CallManager.instance.prepareAutoFloatWindowIfNeeded();
+        });
+      }
       // TODO: 更新原生状态
       // NECallKitPlatform.instance.updateCallStateToNative();
     },
@@ -392,9 +428,6 @@ export class CallState {
       CallState.instance.callId = info.callId;
       CallState.instance.isGroupCallInvited = true;
 
-      // 启动铃声（角色已设置）
-      CallingBellFeature.instance.startRing();
-
       // 通知 CallManager 来电到达，由 CallManager 统一决策：横幅模式或直接跳转通话页
       NEEventNotify.getInstance().notify(setStateEventOnCallReceived, {});
     },
@@ -449,7 +482,7 @@ export class CallState {
             // 仅主叫方：有人接听了，停止呼叫提示音
             // 被叫方不应因远端已加入而停止来电铃声（铃声由被叫自己接听/拒绝时停止）
             if (CallState.instance.selfUser.callRole === NECallRole.CALLER) {
-              CallingBellFeature.instance.stopRing();
+              CallManager.instance.onCallConnectedPresentation().then(() => {});
               // 首个被叫接听时启动计时器（主叫方 callStatus 尚未变为 ACCEPT 说明是第一个接听）
               if (CallState.instance.selfUser.callStatus !== NECallStatus.ACCEPT) {
                 CallState.instance.startTime = Math.floor(Date.now() / 1000);
@@ -483,11 +516,12 @@ export class CallState {
         const isOtherRejected = hangupEvent.reason === NEGroupHangupReason.PEER_REJECT;
         if (isOtherAccepted || isOtherRejected) {
           CallUILog.info(CallState._tag, `[群呼] onGroupCallHangup: 多端登录，其他端${isOtherAccepted ? '接听' : '拒绝'}，关闭本端 UI`);
-          CallingBellFeature.instance.stopRing();
+          CallManager.instance.onCallEndedPresentation(false).then(() => {});
           const endReason = isOtherAccepted ? NECallEndReason.TERMINAL_OTHER_ACCEPTED : NECallEndReason.TERMINAL_OTHER_REJECTED;
           const info: NECallEndInfo = { callId: hangupEvent.callId, reason: endReason, duration: 0 };
           const eventData: Record<string, Object> = { 'info': info, 'showToast': false };
           NEEventNotify.getInstance().notify(setStateEventOnCallEnd, eventData);
+          NECallFloatingController.getInstance().disposeForCallEnd(info.callId).then(() => {});
           CallState.instance.cleanState();
           CallState.instance.stopTimer();
           return;
@@ -512,7 +546,7 @@ export class CallState {
       }
 
       // 停止铃声
-      CallingBellFeature.instance.stopRing();
+      CallManager.instance.onCallEndedPresentation(false).then(() => {});
 
       // 构造 NECallEndInfo 以复用现有逻辑
       const info: NECallEndInfo = {
@@ -524,8 +558,19 @@ export class CallState {
       let showToast = endEvent.reasonCode !== 2 || CallState.instance.selfUser.callRole !== NECallRole.CALLED;
       const eventData: Record<string, Object> = { 'info': info, 'showToast': showToast };
       NEEventNotify.getInstance().notify(setStateEventOnCallEnd, eventData);
+      NECallFloatingController.getInstance().disposeForCallEnd(info.callId).then(() => {});
       CallState.instance.cleanState();
       CallState.instance.stopTimer();
+    },
+
+    onGroupRtcJoinSuccess: (info: NEGroupRtcInfo) => {
+      CallUILog.info(CallState._tag, `onGroupRtcJoinSuccess callId=${info.callId} cid=${info.cid} selfRtcUid=${info.selfRtcUid}`);
+      const current = NEGroupCall.getInstance().currentGroupRtcInfo();
+      if (current === null) {
+        CallUILog.info(CallState._tag, 'currentGroupRtcInfo null');
+      } else {
+        CallUILog.info(CallState._tag, `currentGroupRtcInfo callId=${current.callId} cid=${current.cid} selfRtcUid=${current.selfRtcUid}`);
+      }
     }
   });
 
@@ -754,6 +799,7 @@ export class CallState {
     CallState.instance.enableBlurBackground = false;
     CallState.instance.isActiveHangup = false;
     CallState.instance.isGroupCallInvited = false;
+    CallState.instance.isOpenFloatWindow = false;
 
     // 清理群呼相关状态
     CallState.instance.scene = NECallScene.SINGLE_CALL;
@@ -763,6 +809,7 @@ export class CallState {
 
     // 清理说话状态
     CallState.instance.cleanSpeakingState();
+    NEEventNotify.getInstance().notify(callStateCleanedEvent, {});
   }
 
   private beginIncomingTask(): number {
@@ -816,7 +863,7 @@ export class CallState {
     }
 
     // 等待铃声完全停止后再恢复通话音频路由，避免被叫接听时 UI 与实际输出设备不一致
-    await CallingBellFeature.instance.stopRing();
+    await CallManager.instance.onCallConnectedPresentation();
 
     // 群呼被叫接听后，部分设备首次设置扬声器会被系统路由覆盖。
     // 这里对“目标为扬声器开启”的场景做一次静默的听筒->扬声器重置，
@@ -844,6 +891,7 @@ export class CallState {
     CallUILog.info(CallState._tag, `handleGroupCallConnected: 通话已接通，发送事件通知`);
     NEEventNotify.getInstance().notify(setStateEvent, {});
     NEEventNotify.getInstance().notify(setStateEventOnCallBegin, {});
+    CallManager.instance.prepareAutoFloatWindowIfNeeded();
   }
 
   /**

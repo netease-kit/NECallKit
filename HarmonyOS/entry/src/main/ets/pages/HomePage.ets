@@ -6,7 +6,7 @@ import { CallSettingsManager } from '../manager/CallSettingsManager';
 // 导入以注册命名路由（HarmonyOS 跨模块路由机制要求）
 import '@yunxin/callkit_ui/src/main/ets/pages/GroupCallLaunchPage';
 import './GroupCallSettingsPage';
-import { NECallEngine } from '@yunxin/callkit';
+import { NECallEngine, NECallEngineDelegate, NECallInfo } from '@yunxin/callkit';
 import { BusinessError } from '@ohos.base';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
@@ -36,6 +36,7 @@ export struct HomePage {
   private receiveMessageHandler: ((messages: V2NIMMessage[]) => void) | null = null;
   private isPageVisible: boolean = false;
   private kickedOfflineHandler: ((detail: V2NIMKickedOfflineDetail) => void) | null = null;
+  private demoRtcInfoDelegate: NECallEngineDelegate | null = null;
 
   private getUserModel(): UserModel {
     return UserModel.getInstance(getContext(this));
@@ -69,6 +70,7 @@ export struct HomePage {
 
       // 注册被踢下线监听
       this.registerKickedOfflineListener();
+      this.registerDemoRtcInfoLogger();
 
       // 加载并应用持久化设置（含来电横幅开关）
       try {
@@ -77,8 +79,10 @@ export struct HomePage {
         const settings = settingsManager.getSettings();
         NECallUI.getInstance().enableIncomingBanner(settings.enableIncomingBanner);
         NECallUI.getInstance().enableCallToast(settings.enableCallToast);
+        NECallUI.getInstance().enableFloatingWindow(settings.enableFloatingWindow);
+        NECallUI.getInstance().enableFloatingWindowOutOfApp(settings.enableFloatingWindowOutOfApp);
         CallUILog.info('HomePage',
-          `settings loaded: enableIncomingBanner=${settings.enableIncomingBanner}, enableCallToast=${settings.enableCallToast}`);
+          `settings loaded: enableIncomingBanner=${settings.enableIncomingBanner}, enableCallToast=${settings.enableCallToast}, enableFloatingWindow=${settings.enableFloatingWindow}, enableFloatingWindowOutOfApp=${settings.enableFloatingWindowOutOfApp}`);
       } catch (e) {
         CallUILog.error('HomePage', `load settings error: ${String(e)}`);
       }
@@ -256,8 +260,65 @@ export struct HomePage {
       this.unregisterMessageListeners();
       // 取消被踢下线监听
       this.unregisterKickedOfflineListener();
+      this.unregisterDemoRtcInfoLogger();
     } catch (error) {
       CallUILog.error('HomePage', `aboutToDisappear error: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private logRtcInfoForDemo(source: string, info: NECallInfo | null): void {
+    if (!info) {
+      console.info(`[RTC_INFO][Demo] ${source}: info is null`);
+      return;
+    }
+    const rtcInfo = info.rtcInfo;
+    const signalInfo = info.signalInfo;
+    console.info(
+      `[RTC_INFO][Demo] ${source}: callId=${info.callId}, currentAccId=${info.currentAccId}, ` +
+        `callType=${info.callType}, callStatus=${info.callStatus}, ` +
+        `callerUserId=${info.callerInfo.userId}, callerUid=${info.callerInfo.uid.toString()}, ` +
+        `calleeUserId=${info.calleeInfo.userId}, calleeUid=${info.calleeInfo.uid.toString()}, ` +
+        `signalChannelName=${signalInfo.channelName}, ` +
+        `hasSignalingToken=${signalInfo.signalingToken ? 'true' : 'false'}, ` +
+        `signalingTokenLength=${signalInfo.signalingToken.length}, serverAddress=${signalInfo.serverAddress}, ` +
+        `rtcChannelId=${rtcInfo.channelId}, hasRtcToken=${rtcInfo.token ? 'true' : 'false'}, ` +
+        `rtcTokenLength=${rtcInfo.token.length}, rtcUid=${rtcInfo.uid.toString()}, rtcCid=${rtcInfo.cid.toString()}`
+    );
+  }
+
+  private registerDemoRtcInfoLogger(): void {
+    try {
+      if (this.demoRtcInfoDelegate) {
+        NECallEngine.getInstance().removeCallDelegate(this.demoRtcInfoDelegate);
+      }
+      this.demoRtcInfoDelegate = new NECallEngineDelegate({
+        onCallConnected: async (info: NECallInfo) => {
+          this.logRtcInfoForDemo('onCallConnected.callback', info);
+          try {
+            const currentInfo = await NECallEngine.getInstance().getCallInfo();
+            this.logRtcInfoForDemo('onCallConnected.getCallInfo', currentInfo);
+          } catch (error) {
+            console.warn(`[RTC_INFO][Demo] onCallConnected.getCallInfo failed: ${JSON.stringify(error)}`);
+          }
+        }
+      });
+      NECallEngine.getInstance().addCallDelegate(this.demoRtcInfoDelegate);
+      console.info('[RTC_INFO][Demo] rtc info logger registered');
+    } catch (error) {
+      console.error(`[RTC_INFO][Demo] register rtc info logger failed: ${JSON.stringify(error)}`);
+    }
+  }
+
+  private unregisterDemoRtcInfoLogger(): void {
+    try {
+      if (!this.demoRtcInfoDelegate) {
+        return;
+      }
+      NECallEngine.getInstance().removeCallDelegate(this.demoRtcInfoDelegate);
+      this.demoRtcInfoDelegate = null;
+      console.info('[RTC_INFO][Demo] rtc info logger unregistered');
+    } catch (error) {
+      console.error(`[RTC_INFO][Demo] unregister rtc info logger failed: ${JSON.stringify(error)}`);
     }
   }
 
@@ -549,4 +610,3 @@ export struct HomePage {
     .alignItems(HorizontalAlign.Center)
   }
 }
-

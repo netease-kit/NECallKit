@@ -9,7 +9,7 @@ import { NERtcConstants, NERtcSDK, NERtcVideoView } from '@nertc/nertc_sdk';
 import { BaseEffectTabs,
   BytedRender,
   ComposerNode, EffectManagerData, EffectTabsController, TabItem  } from 'byteeffect'
-import { NEErrorCode } from '@yunxin/callkit';
+import { NECallOperationErrorCode, NEErrorCode } from '@yunxin/callkit';
 import { CallSettingsManager } from '../manager/CallSettingsManager';
 import { CallRecord } from '../service/CallRecord';
 import { CallRecordServiceImpl } from '../service/CallRecordServiceImpl';
@@ -64,14 +64,6 @@ class TestRecordProvider implements NERecordProvider {
  */
 interface ResourceWithId {
   id?: number;
-}
-
-/**
- * 本地 AlertDialog 按钮配置类型（与 AlertDialogButtonOptions 结构对齐）
- */
-interface LocalAlertDialogButtonOptions {
-  value: string;
-  action: () => void;
 }
 
 @Entry
@@ -428,59 +420,26 @@ export struct SingleCallPage {
 
     const result = await NECallUI.getInstance().call(param)
 
-    // 如果权限被拒绝，弹出页面级别的提示对话框（区分麦克风/摄像头）
+    // 权限引导由 CallUIKit 统一展示，Demo 不重复弹窗。
     if (result && result.code != NEErrorCode.SUCCESS) {
-      // 根据错误码选择不同的标题和内容（支持国际化）
-      let titleRes: Resource;
-      let messageRes: Resource;
-
-      if (result.code === NEErrorCode.ERROR_PERMISSION_DENIED_MICROPHONE) {
-        titleRes = $r('app.string.permission_mic_title');
-        messageRes = $r('app.string.permission_mic_message');
-      } else if (result.code === NEErrorCode.ERROR_PERMISSION_DENIED_CAMERA) {
-        titleRes = $r('app.string.permission_camera_title');
-        messageRes = $r('app.string.permission_camera_message');
-      } else {
-        // 其他错误，使用通用文案
-        titleRes = $r('app.string.permission_common_title');
-        messageRes = $r('app.string.permission_common_message');
+      if (result.code === NECallOperationErrorCode.ERROR_CURRENT_WRONG_STATE) {
+        promptAction.showToast({
+          message: this.getString($r('app.string.user_already_in_call')) || '用户已在通话中',
+          duration: 2000,
+          bottom: 200
+        });
+        return;
       }
 
-      // 使用 UIContext.showAlertDialog(AlertDialogParamWithButtons) 展示两个按钮
-      const buttons: LocalAlertDialogButtonOptions[] = [
-        {
-          // “我知道了” 按钮：仅关闭对话框
-          value: this.getString($r('app.string.permission_button_iknow')),
-          action: () => {
-            console.info('[SingleCall] 用户点击了 我知道了')
-          }
-        } as LocalAlertDialogButtonOptions,
-        {
-          // “前往设置” 按钮：跳转到应用设置页面
-          value: this.getString($r('app.string.permission_button_goto_settings')),
-          action: () => {
-            try {
-              const context = getContext(this) as common.UIAbilityContext;
-              context.startAbility({
-                bundleName: 'com.huawei.hmos.settings',
-                abilityName: 'com.huawei.hmos.settings.MainAbility',
-                uri: 'application_info_entry'
-              }).catch((err: Error) => {
-                console.error('[SingleCall] 打开系统设置失败:', err);
-              });
-            } catch (error) {
-              console.error('[SingleCall] 打开系统设置异常:', error);
-            }
-          }
-        } as LocalAlertDialogButtonOptions
-      ];
+      if (result.code === NEErrorCode.ERROR_PERMISSION_DENIED_MICROPHONE ||
+        result.code === NEErrorCode.ERROR_PERMISSION_DENIED_CAMERA) {
+        return;
+      }
 
-      this.getUIContext().showAlertDialog({
-        title: titleRes,
-        message: messageRes,
-        autoCancel: true,
-        alignment: DialogAlignment.Center,
-        buttons: buttons
+      promptAction.showToast({
+        message: result.message || this.getString($r('app.string.call_failed')) || '呼叫失败',
+        duration: 2000,
+        bottom: 200
       });
       return;
     }
