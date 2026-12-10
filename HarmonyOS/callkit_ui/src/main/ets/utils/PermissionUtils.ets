@@ -163,50 +163,89 @@ export class PermissionUtils {
    * 显示权限拒绝的引导提示
    * @param context 上下文
    * @param errorCode 错误码
+   * @param onResult 弹窗关闭回调，参数表示是否选择前往设置
    * @since 2.0.0
    */
-  static showPermissionDeniedGuidance(context: common.UIAbilityContext, errorCode: number): void {
-    let message = '';
-    let buttonText = '去设置';
+  static showPermissionDeniedGuidance(
+    context: common.UIAbilityContext,
+    errorCode: number,
+    onResult: (openSettings: boolean) => void = () => {}
+  ): void {
+    let titleName = 'permission_guidance_common_title';
+    let messageName = 'permission_guidance_common_message';
+    let titleFallback = '权限未开启';
+    let messageFallback = '所需权限未开启，请前往系统设置为当前应用开启相应权限。';
 
     switch (errorCode) {
       case NEErrorCode.ERROR_PERMISSION_DENIED_MICROPHONE:
-        message = '麦克风权限未授予，无法进行通话。请在设置中开启麦克风权限。';
+        titleName = 'permission_guidance_mic_title';
+        messageName = 'permission_guidance_mic_message';
+        titleFallback = '麦克风权限未开启';
+        messageFallback = '无法使用麦克风，请前往系统设置为当前应用开启麦克风权限。';
         break;
       case NEErrorCode.ERROR_PERMISSION_DENIED_CAMERA:
-        message = '摄像头权限未授予，无法进行视频通话。请在设置中开启摄像头权限。';
-        break;
-      default:
-        message = '媒体权限未授予，无法进行通话。请在设置中开启相关权限。';
+        titleName = 'permission_guidance_camera_title';
+        messageName = 'permission_guidance_camera_message';
+        titleFallback = '摄像头权限未开启';
+        messageFallback = '无法使用摄像头，请前往系统设置为当前应用开启摄像头权限。';
         break;
     }
 
+    const title = PermissionUtils.getLocalizedString(context, titleName, titleFallback);
+    const message = PermissionUtils.getLocalizedString(context, messageName, messageFallback);
+    const acknowledgeText = PermissionUtils.getLocalizedString(
+      context,
+      'permission_guidance_button_iknow',
+      '我知道了'
+    );
+    const settingsText = PermissionUtils.getLocalizedString(
+      context,
+      'permission_guidance_button_goto_settings',
+      '前往设置'
+    );
+
     try {
       promptAction.showDialog({
-        title: '权限提示',
+        title: title,
         message: message,
         buttons: [
           {
-            text: '取消',
+            text: acknowledgeText,
             color: '#666666'
           },
           {
-            text: buttonText,
+            text: settingsText,
             color: '#007AFF'
           }
         ]
       }).then((result) => {
-        if (result.index === 1) {
-          // 用户点击了"去设置"
+        const openSettings = result.index === 1;
+        if (openSettings) {
           PermissionUtils.openAppSettings(context);
         }
+        onResult(openSettings);
       }).catch((err: Error) => {
         CallUILog.error(PermissionUtils.TAG, `showDialog error: ${err.message}`);
+        onResult(false);
       });
     } catch (error) {
       CallUILog.error(PermissionUtils.TAG, `showPermissionDeniedGuidance: exception=${String(error)}`);
       // 降级方案：显示简单的 toast
       ToastUtils.showToastWithString(context, message);
+      onResult(false);
+    }
+  }
+
+  private static getLocalizedString(
+    context: common.UIAbilityContext,
+    name: string,
+    fallback: string
+  ): string {
+    try {
+      return context.resourceManager.getStringByNameSync(name);
+    } catch (error) {
+      CallUILog.warn(PermissionUtils.TAG, `getLocalizedString: name=${name}, error=${String(error)}`);
+      return fallback;
     }
   }
 

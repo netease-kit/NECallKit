@@ -7,6 +7,7 @@ import { NESetupConfig, VoidResult, NECallType, NECallPushConfig, NECallParam, N
   NEExtraConfig } from "@yunxin/callkit";
 import { NECallUIImpl } from "../impl/NECallUIImpl";
 import { NEResult } from "../impl/CallManager";
+import { NECallUIDynamicConfig } from "../impl/NECallUIConfig";
 
 /**
  * NECallUI 接口
@@ -85,10 +86,28 @@ export interface INECallUI {
   enableIncomingBanner(enable: boolean): void;
 
   /**
+   * 启用/禁用通话页手动悬浮窗入口
+   * @param enable 是否启用
+   */
+  enableFloatingWindow(enable: boolean): void;
+
+  /**
+   * 启用/禁用通话页退后台自动小窗
+   * @param enable 是否启用
+   */
+  enableFloatingWindowOutOfApp(enable: boolean): void;
+
+  /**
    * 启用/禁用通话流程 toast 提示
    * @param enable 是否启用 toast 提示
    */
   enableCallToast(enable: boolean): void;
+
+  /**
+   * 设置动态 UI 配置快照。传 null 或 undefined 清除动态配置；仅保证后续来电页生效，不承诺刷新当前已展示页面。
+   * @param config 动态 UI 配置
+   */
+  setDynamicUIConfig(config?: NECallUIDynamicConfig | null): void;
 
   /**
    * 发起群呼
@@ -122,7 +141,7 @@ export namespace NECallUI {
    * @returns 版本号
    */
   export function version(): string {
-    return "4.4.6";
+    return "4.8.8";
   }
 
   /**

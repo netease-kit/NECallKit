@@ -4,6 +4,7 @@
 
 import { CallState } from '../impl/CallState';
 import { CallManager } from '../impl/CallManager';
+import { FloatWindowTrigger } from '../impl/FloatWindowTrigger';
 import { NECallType, NECallStatus, NECallRole, NECamera, NECallScene } from '../CallDefine';
 import { Constants, setStateEvent, setStateEventRefreshTiming } from '../data/Constants';
 import { NEEventNotify } from '../event/EventNotify';
@@ -13,7 +14,9 @@ import { CallGridWidget } from './CallGridWidget';
 import { GroupCallIncomingWidget } from './GroupCallIncomingWidget';
 import { NetworkStatusWidget, NetworkStatus } from './NetworkStatusWidget';
 import { CallUILog } from '../utils/CallUILog';
+import { ToastUtils } from '../utils/ToastUtils';
 import router from '@ohos.router';
+import common from '@ohos.app.ability.common';
 
 /**
  * 通话组件
@@ -59,6 +62,8 @@ export struct CallMainWidget {
   @State isCaller: boolean = false;
   /** 摄像头按钮是否可用（群呼主叫需要有人接听后才能开启摄像头） */
   @State isCameraButtonEnabled: boolean = true;
+  /** 是否显示应用内小窗入口 */
+  @State enableFloatingWindow: boolean = false;
   private setStateCallBack = () => {
     this.updateMultiPersonState();
     this.updateCallStatus();
@@ -101,6 +106,7 @@ export struct CallMainWidget {
     this.isMicrophoneMute = state.isMicrophoneMute;
     this.isEnableSpeaker = state.isEnableSpeaker;
     this.isCameraOpen = state.isCameraOpen;
+    this.enableFloatingWindow = state.enableFloatingWindow;
 
     // 群呼主叫方：只有有人接听后才能开启摄像头
     if (state.isGroupCall() && state.selfUser.callRole === NECallRole.CALLER) {
@@ -183,10 +189,35 @@ export struct CallMainWidget {
         .height('100%')
 
       CallFunctionWidget({ close: this.close })
+
+      this.FloatWindowTopButton()
     }
     .width('100%')
     .height('100%')
     .backgroundColor('#000000')
+  }
+
+  @Builder
+  FloatWindowTopButton() {
+    if (this.enableFloatingWindow && this.isConnected) {
+      Column() {
+        Image($r('app.media.ic_minimize'))
+          .width(20)
+          .height(20)
+      }
+      .width(32)
+      .height(32)
+      .alignItems(HorizontalAlign.Start)
+      .justifyContent(FlexAlign.Start)
+      .position({ x: 16, y: 55 })
+      .onClick(() => {
+        CallManager.instance.openFloatWindowWithPageState(FloatWindowTrigger.MANUAL, this.getUIContext()).then((result) => {
+          if (result.code !== 0) {
+            ToastUtils.showToastWithString(getContext(this) as common.UIAbilityContext, result.message);
+          }
+        });
+      })
+    }
   }
 
   @Builder

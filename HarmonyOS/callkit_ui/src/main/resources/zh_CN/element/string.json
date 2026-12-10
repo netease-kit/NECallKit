@@ -5,16 +5,32 @@
       "value": "关闭通话页面，返回上一页"
     },
     {
+      "name": "call_status_calling_user",
+      "value": "正在呼叫 %s"
+    },
+    {
       "name": "call_status_waiting_caller",
-      "value": "等待对方接受邀请..."
+      "value": "等待对方接听..."
     },
     {
       "name": "call_status_waiting_callee",
-      "value": "邀请你语音通话..."
+      "value": "邀请您音频通话..."
+    },
+    {
+      "name": "call_status_waiting_video_callee",
+      "value": "邀请您视频通话..."
     },
     {
       "name": "call_status_connected",
       "value": "通话中"
+    },
+    {
+      "name": "call_status_local_camera_closed",
+      "value": "你关闭了摄像头"
+    },
+    {
+      "name": "call_status_remote_camera_closed",
+      "value": "对方关闭了摄像头"
     },
     {
       "name": "button_mic_on",
@@ -115,6 +131,38 @@
     {
       "name": "group_call_failed",
       "value": "呼叫失败"
+    },
+    {
+      "name": "permission_guidance_mic_title",
+      "value": "麦克风权限未开启"
+    },
+    {
+      "name": "permission_guidance_mic_message",
+      "value": "无法使用麦克风，前往[设置 > 应用和元服务 > 当前应用] 中打开相应的权限"
+    },
+    {
+      "name": "permission_guidance_camera_title",
+      "value": "摄像头权限未开启"
+    },
+    {
+      "name": "permission_guidance_camera_message",
+      "value": "无法使用摄像头，前往[设置 > 应用和元服务 > 当前应用] 中打开相应的权限"
+    },
+    {
+      "name": "permission_guidance_common_title",
+      "value": "权限未开启"
+    },
+    {
+      "name": "permission_guidance_common_message",
+      "value": "所需权限未开启，前往[设置 > 应用和元服务 > 当前应用] 中打开相应的权限"
+    },
+    {
+      "name": "permission_guidance_button_iknow",
+      "value": "我知道了"
+    },
+    {
+      "name": "permission_guidance_button_goto_settings",
+      "value": "前往设置"
     }
   ]
 }

@@ -4,7 +4,7 @@
 
 import { CallState } from '../impl/CallState';
 import { NECallType, NECallStatus, NECallRole, NECallScene } from '../CallDefine';
-import { Constants, setStateEvent, setStateEventRefreshTiming } from '../data/Constants';
+import { Constants, refreshVideoViewsEvent, setStateEvent, setStateEventRefreshTiming } from '../data/Constants';
 import { NERtcVideoView } from '@nertc/nertc_sdk';
 import { CallManager } from '../impl/CallManager';
 import common from '@ohos.app.ability.common';
@@ -60,18 +60,23 @@ export struct CallsP2PUserWidget {
   private stateEventCallback = () => {
     this.updateUI();
   }
+  private refreshVideoViewsCallback = () => {
+    this.refreshVideoViewsWithoutSwitch();
+  }
   private dotAnimationTimer: number | null = null; // 动画定时器（setInterval 返回的 timer ID）
 
   aboutToAppear(): void {
     this.updateUI();
     NEEventNotify.getInstance().register(setStateEvent, this.stateEventCallback);
     NEEventNotify.getInstance().register(setStateEventRefreshTiming, this.refreshTimingCallback);
+    NEEventNotify.getInstance().register(refreshVideoViewsEvent, this.refreshVideoViewsCallback);
     this.startDotAnimation();
   }
 
   aboutToDisappear(): void {
     NEEventNotify.getInstance().unregister(setStateEvent, this.stateEventCallback);
     NEEventNotify.getInstance().unregister(setStateEventRefreshTiming, this.refreshTimingCallback);
+    NEEventNotify.getInstance().unregister(refreshVideoViewsEvent, this.refreshVideoViewsCallback);
     this.stopDotAnimation();
   }
 
@@ -225,7 +230,9 @@ export struct CallsP2PUserWidget {
       } else {
         this.callStatusText = this.isCaller
           ? this.getString($r('app.string.call_status_waiting_caller'))
-          : this.getString($r('app.string.call_status_waiting_callee'));
+          : this.getString(this.isVideoCall
+            ? $r('app.string.call_status_waiting_video_callee')
+            : $r('app.string.call_status_waiting_callee'));
       }
     } else if (state.selfUser.callStatus === NECallStatus.ACCEPT) {
       if (this.isGroupCall) {
@@ -415,16 +422,63 @@ export struct CallsP2PUserWidget {
   @Builder
   AudioCallBackground() {
     Stack() {
-      // 头像作为背景
-      Image(this.remoteUserAvatar)
-        .width('100%')
-        .height('100%')
-        .objectFit(ImageFit.Cover)
+      this.IncomingCallBackgroundImage(this.remoteUserAvatar)
       // 半透明遮罩
       this.BackgroundOverlay()
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  IncomingCallBackgroundImage(defaultAvatar: string) {
+    Stack() {
+      Image(defaultAvatar)
+        .width('100%')
+        .height('100%')
+        .objectFit(ImageFit.Cover)
+
+      if (this.getIncomingCallBackgroundResource()) {
+        Image(this.getIncomingCallBackgroundResource() as Resource)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+      } else if (this.getIncomingCallBackgroundUrl()) {
+        Image(this.getIncomingCallBackgroundUrl() as string)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .onError(() => {
+            CallUILog.warn(CallsP2PUserWidget.TAG,
+              `incoming background url load failed, fallback to avatar. url=${this.getIncomingCallBackgroundUrl()}`);
+          })
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  private getIncomingCallBackgroundResource(): Resource | undefined {
+    if (this.callStatusEnum !== NECallStatus.WAITING || this.isCaller) {
+      return undefined;
+    }
+    const source = CallManager.instance.dynamicUIConfig?.incomingCallBackground;
+    return source?.type === 'resource' ? source.resource : undefined;
+  }
+
+  private getIncomingCallBackgroundUrl(): string | undefined {
+    if (this.callStatusEnum !== NECallStatus.WAITING || this.isCaller) {
+      return undefined;
+    }
+    const source = CallManager.instance.dynamicUIConfig?.incomingCallBackground;
+    if (source?.type !== 'url' || !source.url || !this.isHttpUrl(source.url)) {
+      return undefined;
+    }
+    return source.url;
+  }
+
+  private isHttpUrl(url: string): boolean {
+    return url.startsWith('http://') || url.startsWith('https://');
   }
 
   /**
@@ -674,8 +728,11 @@ export struct CallsP2PUserWidget {
       // 用户名
       this.UserNameText()
       // 状态文字或动画
-      // 如果是视频呼叫且是等待状态（主叫或被叫），显示三个点闪动动画
+      // 视频被叫等待态显示邀请文案，视频等待态保留三个点闪动动画
       if (this.isVideoCall && this.callStatusEnum === NECallStatus.WAITING) {
+        if (!this.isCaller) {
+          this.CallStatusText()
+        }
         this.WaitingDotsAnimation()
       } else {
         // 其他情况显示文字
@@ -878,7 +935,8 @@ export struct CallsP2PUserWidget {
   buildVideoCalleeWaitingUI() {
     Stack() {
       // 背景（显示来电者头像）
-      this.VideoCallBackground()
+      this.IncomingCallBackgroundImage(this.remoteUserAvatar)
+      this.BackgroundOverlay()
       // 用户信息
       this.VideoCallWaitingUserInfo()
     }
@@ -926,8 +984,10 @@ export struct CallsP2PUserWidget {
   }
 
   _refreshVideoViews() {
+    this.updateUI();
+    const isCameraOpen = CallState.instance.isCameraOpen;
     CallUILog.info(CallsP2PUserWidget.TAG,
-      `Refreshing video views: current isLocalViewBig=${CallState.instance.isLocalViewBig}, isCameraOpen=${this.isCameraOpen}, remoteVideoAvailable=${this.remoteUserVideoAvailable}`);
+      `Refreshing video views: current isLocalViewBig=${CallState.instance.isLocalViewBig}, isCameraOpen=${isCameraOpen}, remoteVideoAvailable=${this.remoteUserVideoAvailable}`);
     let isLocalViewBig = CallState.instance.isLocalViewBig;
 
     // 先清理旧的 view 设置
@@ -946,13 +1006,23 @@ export struct CallsP2PUserWidget {
       // 切换：本地从大画面变为小画面，远程从小画面变为大画面
       CallState.instance.isLocalViewBig = false;
       // 设置新的 view
-      CallManager.instance.setupLocalView(this._smallViewId);
+      if (isCameraOpen) {
+        CallManager.instance.setupLocalView(this._smallViewId);
+      } else {
+        CallUILog.info(CallsP2PUserWidget.TAG, 'Refreshing video views skipped local small view because camera is closed');
+        CallManager.instance.setupLocalView("");
+      }
       CallManager.instance.setupRemoteView(this.remoteUserID, this._bigViewId);
     } else {
       // 切换：远程从大画面变为小画面，本地从小画面变为大画面
       CallState.instance.isLocalViewBig = true;
       // 设置新的 view
-      CallManager.instance.setupLocalView(this._bigViewId);
+      if (isCameraOpen) {
+        CallManager.instance.setupLocalView(this._bigViewId);
+      } else {
+        CallUILog.info(CallsP2PUserWidget.TAG, 'Refreshing video views skipped local big view because camera is closed');
+        CallManager.instance.setupLocalView("");
+      }
       CallManager.instance.setupRemoteView(this.remoteUserID, this._smallViewId);
     }
 
@@ -963,5 +1033,43 @@ export struct CallsP2PUserWidget {
 
     CallUILog.info(CallsP2PUserWidget.TAG,
       `Refreshing video views completed: new isLocalViewBig=${CallState.instance.isLocalViewBig}`);
+  }
+
+  refreshVideoViewsWithoutSwitch() {
+    const state = CallState.instance;
+    if (state.callType !== NECallType.VIDEO || state.selfUser.callStatus !== NECallStatus.ACCEPT) {
+      CallUILog.info(CallsP2PUserWidget.TAG,
+        `refresh video views skipped callType=${state.callType}, callStatus=${state.selfUser.callStatus}`);
+      return;
+    }
+
+    this.updateUI();
+    const isLocalViewBig = state.isLocalViewBig;
+    CallUILog.info(CallsP2PUserWidget.TAG,
+      `refresh video views without switch start isLocalViewBig=${isLocalViewBig}, remoteUserID=${this.remoteUserID}, isCameraOpen=${this.isCameraOpen}, remoteVideoAvailable=${this.remoteUserVideoAvailable}`);
+
+    if (isLocalViewBig) {
+      if (this.isCameraOpen) {
+        CallManager.instance.setupLocalView(this._bigViewId);
+      } else {
+        CallManager.instance.setupLocalView("");
+      }
+      if (this.isRemoteVideoAvailable()) {
+        CallManager.instance.setupRemoteView(this.remoteUserID, this._smallViewId);
+      }
+    } else {
+      if (this.isRemoteVideoAvailable()) {
+        CallManager.instance.setupRemoteView(this.remoteUserID, this._bigViewId);
+      }
+      if (this.isCameraOpen) {
+        CallManager.instance.setupLocalView(this._smallViewId);
+      } else {
+        CallManager.instance.setupLocalView("");
+      }
+    }
+
+    NEEventNotify.getInstance().notify(setStateEvent, {});
+    CallUILog.info(CallsP2PUserWidget.TAG,
+      `refresh video views without switch completed isLocalViewBig=${state.isLocalViewBig}`);
   }
 }

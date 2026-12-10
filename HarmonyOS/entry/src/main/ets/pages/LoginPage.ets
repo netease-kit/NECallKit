@@ -189,5 +189,3 @@ export struct LoginPage {
     }
   }
 }
-
-

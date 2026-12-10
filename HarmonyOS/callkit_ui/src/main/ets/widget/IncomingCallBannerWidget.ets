@@ -4,9 +4,12 @@
 
 import window from '@ohos.window';
 import display from '@ohos.display';
-import { NECallEngine, NECallType } from '@yunxin/callkit';
-import router from '@ohos.router';
+import { common } from '@kit.AbilityKit';
 import { CallUILog } from '../utils/CallUILog';
+
+const DEFAULT_INCOMING_CALL_BANNER_PAGE = 'pages/IncomingCallBannerPage';
+
+export type IncomingCallBannerContentLoader = (subWin: window.Window) => Promise<void>;
 
 /**
  * 来电横幅中展示的主叫信息
@@ -149,7 +152,8 @@ export class IncomingCallBannerWidget {
     callerInfo: CallerInfo,
     onAccept: () => void,
     onReject: () => void,
-    onBodyTap: () => void
+    onBodyTap: () => void,
+    contentLoader?: IncomingCallBannerContentLoader
   ): Promise<void> {
     try {
       if (this._subWindow) {
@@ -157,7 +161,8 @@ export class IncomingCallBannerWidget {
         this._subWindow = null;
       }
 
-      const windowStage = BannerWindowStore.windowStage;
+      const windowStage = BannerWindowStore.windowStage ??
+        (this._context as common.UIAbilityContext).windowStage;
       if (!windowStage) {
         CallUILog.error(IncomingCallBannerWidget._tag, 'show: windowStage not set');
         return;
@@ -189,7 +194,11 @@ export class IncomingCallBannerWidget {
       const statusBarHeight = avoidArea.topRect.height;
 
       // 官方推荐顺序：先 setUIContent，再 resize/move，最后 show
-      await subWin.setUIContent('pages/IncomingCallBannerPage', null);
+      if (contentLoader) {
+        await contentLoader(subWin);
+      } else {
+        await subWin.setUIContent(DEFAULT_INCOMING_CALL_BANNER_PAGE, null);
+      }
       await subWin.setWindowBackgroundColor('#00000000');
       await subWin.resize(screenWidth, bannerHeightPx);
       await subWin.moveWindowTo(0, statusBarHeight);

@@ -52,10 +52,14 @@ ohpm install
 ### 4. 同步项目
 
 在 DevEco Studio 中：
-1. 点击菜单栏 `File` -> `Sync Project with Gradle Files`
+1. 点击菜单栏 `File` -> `Sync and Refresh Project`
 2. 等待同步完成
 
-### 5. 运行项目
+### 5. 配置签名并运行
+
+项目不附带签名证书或签名密码。请在 DevEco Studio 的 `File` → `Project Structure` → `Project` → `Signing Configs` 中为自己的应用配置签名，并关联到当前 product 后再安装到设备。
+
+Demo 默认依赖远端 `@yunxin/callkit`、`@yunxin/callkit_ui` **4.8.9**。如需调试随项目附带的 UI 源码，可将 `entry/oh-package.json5` 中 `@yunxin/callkit_ui` 改为 `file:../callkit_ui`，然后重新安装依赖。
 
 1. 连接 HarmonyOS 设备或启动模拟器
 2. 点击 `Run` 按钮或按 `Shift + F10`

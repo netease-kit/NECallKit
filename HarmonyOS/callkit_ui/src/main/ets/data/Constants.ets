@@ -58,9 +58,21 @@ export const setStateEventOnCallEnd: string = 'SET_STATE_EVENT_ONCALLEND';
 export const setStateEventRefreshTiming: string = 'SET_STATE_EVENT_REFRESH_TIMING';
 
 /**
+ * Refresh video views event name
+ */
+export const refreshVideoViewsEvent: string = 'REFRESH_VIDEO_VIEWS_EVENT';
+
+export const refreshCallLayoutVideoViewsEvent: string = 'REFRESH_CALL_LAYOUT_VIDEO_VIEWS_EVENT';
+
+/**
  * Set state event name for call begin
  */
 export const setStateEventOnCallBegin: string = 'SET_STATE_EVENT_CALLBEGIN';
+
+/**
+ * Set state event name for an agreed call type change
+ */
+export const setStateEventOnCallTypeChange: string = 'SET_STATE_EVENT_CALLTYPECHANGE';
 
 /**
  * Set state event name for group call user widget refresh

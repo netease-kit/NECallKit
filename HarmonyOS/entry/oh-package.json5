@@ -6,14 +6,14 @@
   "author": "",
   "license": "",
   "dependencies": {
-    "@yunxin/callkit": "4.4.6",
-    "@yunxin/callkit_ui": "4.4.6",
+    "@yunxin/callkit": "4.8.9",
+    "@yunxin/callkit_ui": "4.8.9",
     "@nertc/nertc_sdk": "5.9.15",
-    "@nimsdk/message": "10.9.50",
-    "@nimsdk/user": "10.9.50",
-    "@nimsdk/signalling": "10.9.50",
-    "@nimsdk/nim": "10.9.50",
-    "@nimsdk/base": "10.9.50",
+    "@nimsdk/message": "10.9.90",
+    "@nimsdk/user": "10.9.90",
+    "@nimsdk/signalling": "10.9.90",
+    "@nimsdk/nim": "10.9.90",
+    "@nimsdk/base": "10.9.90",
     "faceunity": "file:../FaceUnity",
     "byteeffect": "file:../ByteEffect"
   }

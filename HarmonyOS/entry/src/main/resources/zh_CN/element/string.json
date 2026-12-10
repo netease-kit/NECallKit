@@ -65,6 +65,10 @@
       "value": "邀请你语音通话..."
     },
     {
+      "name": "call_status_waiting_video_callee",
+      "value": "邀请你视频通话..."
+    },
+    {
       "name": "call_status_connected",
       "value": "通话中"
     },
@@ -147,7 +151,14 @@
     {
       "name": "permission_button_goto_settings",
       "value": "前往设置"
+    },
+    {
+      "name": "user_already_in_call",
+      "value": "用户已在通话中"
+    },
+    {
+      "name": "call_failed",
+      "value": "呼叫失败"
     }
   ]
 }
-

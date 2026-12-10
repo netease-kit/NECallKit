@@ -8,6 +8,7 @@ import { NESetupConfig, VoidResult, NECallType, NECallParam, NECallEngine, NECer
 import { INECallUI } from "../api/NECallUI";
 import { CallUILog } from '../utils/CallUILog';
 import { CallManager, NEResult } from "./CallManager";
+import { NECallUIDynamicConfig } from './NECallUIConfig';
 
 /**
  * NECallUI 实现类
@@ -141,6 +142,16 @@ export class NECallUIImpl implements INECallUI {
     CallManager.instance.enableIncomingBanner(enable);
   }
 
+  enableFloatingWindow(enable: boolean): void {
+    CallUILog.infoApi(NECallUIImpl._tag, `enableFloatingWindow(enable:${enable})`);
+    CallManager.instance.enableFloatingWindow(enable);
+  }
+
+  enableFloatingWindowOutOfApp(enable: boolean): void {
+    CallUILog.infoApi(NECallUIImpl._tag, `enableFloatingWindowOutOfApp(enable:${enable})`);
+    CallManager.instance.enableFloatingWindowOutOfApp(enable);
+  }
+
   /**
    * 启用/禁用通话流程 toast 提示
    * @param enable 是否启用 toast 提示
@@ -148,6 +159,11 @@ export class NECallUIImpl implements INECallUI {
   enableCallToast(enable: boolean): void {
     CallUILog.infoApi(NECallUIImpl._tag, `enableCallToast(enable:${enable})`);
     CallManager.instance.enableCallToast(enable);
+  }
+
+  setDynamicUIConfig(config?: NECallUIDynamicConfig | null): void {
+    CallUILog.infoApi(NECallUIImpl._tag, `setDynamicUIConfig`);
+    CallManager.instance.setDynamicUIConfig(config);
   }
 
   /**

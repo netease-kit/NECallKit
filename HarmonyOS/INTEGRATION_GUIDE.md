@@ -38,8 +38,8 @@ NERTCCallKit 需要配合云信 IM SDK 使用，您需要：
 ```json5
 {
   "dependencies": {
-    "@yunxin/callkit": "4.4.0",
-    "@yunxin/callkit_ui": "4.4.0"
+    "@yunxin/callkit": "4.8.9",
+    "@yunxin/callkit_ui": "4.8.9"
   }
 }
 ```
@@ -49,8 +49,8 @@ NERTCCallKit 需要配合云信 IM SDK 使用，您需要：
 ```json5
 {
   "dependencies": {
-    "@yunxin/callkit": "4.4.6",
-    "@yunxin/callkit_ui": "4.4.6"
+    "@yunxin/callkit": "4.8.9",
+    "@yunxin/callkit_ui": "4.8.9"
   }
 }
 ```
@@ -133,8 +133,8 @@ nimRepository.initNim(initializeOptions);
 ### 2. 初始化 CallKit
 
 ```typescript
-import { NECallUI } from 'callkit_ui';
-import { NESetupConfig } from 'callkit/src/main/ets/api/Models';
+import { NECallUI } from '@yunxin/callkit_ui';
+import { NESetupConfig } from '@yunxin/callkit';
 
 // 创建配置
 const setupConfig: NESetupConfig = {
@@ -150,8 +150,8 @@ NECallUI.setup(setupConfig);
 ### 发起通话
 
 ```typescript
-import { NECallUI } from 'callkit_ui';
-import { NECallParam, NECallType } from 'callkit/src/main/ets/api/Models';
+import { NECallUI } from '@yunxin/callkit_ui';
+import { NECallParam, NECallType } from '@yunxin/callkit';
 
 // 创建通话参数
 const callParam: NECallParam = {
@@ -167,8 +167,8 @@ NECallUI.startCall(callParam);
 ### 监听通话事件
 
 ```typescript
-import { NECallUI } from 'callkit_ui';
-import { NECallDelegate } from 'callkit/src/main/ets/api/Models';
+import { NECallUI } from '@yunxin/callkit_ui';
+import { NECallDelegate } from '@yunxin/callkit';
 
 // 实现回调接口
 class MyCallDelegate implements NECallDelegate {
@@ -192,7 +192,7 @@ NECallUI.setCallDelegate(new MyCallDelegate());
 当收到来电时，CallKit 会自动显示接听界面。您也可以通过代码接听：
 
 ```typescript
-import { NECallUI } from 'callkit_ui';
+import { NECallUI } from '@yunxin/callkit_ui';
 
 // 接听通话
 NECallUI.accept();
@@ -201,7 +201,7 @@ NECallUI.accept();
 ### 挂断通话
 
 ```typescript
-import { NECallUI } from 'callkit_ui';
+import { NECallUI } from '@yunxin/callkit_ui';
 
 // 挂断通话
 NECallUI.hangup();
@@ -214,7 +214,7 @@ NECallUI.hangup();
 CallKit 提供了完整的 UI 组件，可以直接使用：
 
 ```typescript
-import { CallMainPage } from 'callkit_ui/src/main/ets/pages/CallMainPage';
+import { CallMainPage } from '@yunxin/callkit_ui/src/main/ets/pages/CallMainPage';
 
 // 在路由中配置
 router.pushUrl({
@@ -231,7 +231,7 @@ router.pushUrl({
 3. 自定义样式和布局
 
 ```typescript
-import { CallMainWidget } from 'callkit_ui/src/main/ets/widget/CallMainWidget';
+import { CallMainWidget } from '@yunxin/callkit_ui/src/main/ets/widget/CallMainWidget';
 
 @Component
 export struct MyCustomCallWidget extends CallMainWidget {
@@ -271,7 +271,7 @@ async function requestPermissions(isVideoCall: boolean): Promise<boolean> {
 ### 1. 虚拟背景
 
 ```typescript
-import { CallManager } from 'callkit_ui';
+import { CallManager } from '@yunxin/callkit_ui';
 
 // 启用虚拟背景
 CallManager.instance.enableVirtualBackground(true);
@@ -280,7 +280,7 @@ CallManager.instance.enableVirtualBackground(true);
 ### 2. 画中画功能
 
 ```typescript
-import { PipManager } from 'callkit_ui/src/main/ets/utils/PipManager';
+import { PipManager } from '@yunxin/callkit_ui/src/main/ets/utils/PipManager';
 
 // 启动画中画
 PipManager.getInstance().startPip();
@@ -329,7 +329,7 @@ try {
 建议使用全局状态管理来管理通话状态：
 
 ```typescript
-import { CallState } from 'callkit_ui/src/main/ets/impl/CallState';
+import { CallState } from '@yunxin/callkit_ui/src/main/ets/impl/CallState';
 
 // 监听状态变化
 const state = CallState.instance;

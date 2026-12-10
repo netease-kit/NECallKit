@@ -4,7 +4,6 @@
     "products": [
       {
         "name": "default",
-        "signingConfig": "debug",
         "targetSdkVersion": "5.0.5(17)",
         "compatibleSdkVersion": "5.0.1(13)",
         "runtimeOS": "HarmonyOS",
@@ -12,12 +11,23 @@
           "strictMode": {
             "caseSensitiveCheck": true,
             "useNormalizedOHMUrl": true
+          },
+          "externalNativeOptions": {
+            "abiFilters": [
+              "arm64-v8a"
+            ]
+          },
+          "nativeLib": {
+            "filter": {
+              "excludes": [
+                "**/x86_64/**"
+              ]
+            }
           }
         }
       },
       {
         "name": "release",
-        "signingConfig": "release",
         "targetSdkVersion": "5.0.5(17)",
         "compatibleSdkVersion": "5.0.1(13)",
         "runtimeOS": "HarmonyOS",
@@ -30,7 +40,6 @@
       },
       {
         "name": "debug",
-        "signingConfig": "debug",
         "targetSdkVersion": "5.0.5(17)",
         "compatibleSdkVersion": "5.0.1(13)",
         "runtimeOS": "HarmonyOS",
@@ -44,7 +53,7 @@
     ],
     "buildModeSet": [
       {
-        "name": "debug",
+        "name": "debug"
       },
       {
         "name": "release"
@@ -66,15 +75,15 @@
     },
     {
       "name": "callkit_ui",
-      "srcPath": "./callkit_ui",
+      "srcPath": "./callkit_ui"
     },
     {
       "name": "FaceUnity",
-      "srcPath": "./FaceUnity",
+      "srcPath": "./FaceUnity"
     },
     {
       "name": "ByteEffect",
-      "srcPath": "./ByteEffect",
+      "srcPath": "./ByteEffect"
     }
   ]
 }

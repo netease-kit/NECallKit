@@ -21,11 +21,15 @@ import {
 
 import { media } from '@kit.MediaKit';
 import { NEEventNotify } from '../event/EventNotify';
-import { Constants, setStateEvent, setStateEventOnCallReceived, setStateEventOnCallEnd } from '../data/Constants';
+import {
+  Constants,
+  refreshVideoViewsEvent,
+  setStateEvent,
+  setStateEventOnCallReceived,
+  setStateEventOnCallEnd
+} from '../data/Constants';
 import { NECallRole, NECallScene, NECallStatus, NECamera } from '../CallDefine';
 import { CallState } from './CallState';
-import { CallingBellFeature } from './CallingBellFeature';
-import router from '@ohos.router';
 import audio from '@ohos.multimedia.audio'
 import { User } from '../data/User';
 import { NimUtils } from '../utils/NimUtils';
@@ -33,8 +37,24 @@ import common from '@ohos.app.ability.common';
 import { PermissionUtils } from '../utils/PermissionUtils';
 import { CallUILog } from '../utils/CallUILog';
 import { ToastUtils } from '../utils/ToastUtils';
-import { NECallUIConfig } from './NECallUIConfig';
-import { IncomingCallBannerWidget, CallerInfo } from '../widget/IncomingCallBannerWidget';
+import { NECallUIConfig, NECallUIDynamicConfig } from './NECallUIConfig';
+import { FloatWindowTrigger } from './FloatWindowTrigger';
+import { UIContext } from '@kit.ArkUI';
+import { NECallPresentationCoordinator } from '../presentation/NECallPresentationCoordinator';
+import { NECallPresentationState } from '../presentation/INECallPresenter';
+import { NECallNativePresentationActions } from '../presentation/NENativeCallPresenter';
+import {
+  NEIncomingBannerController,
+  NEIncomingBannerShowResult,
+  NEIncomingBannerSnapshot
+} from '../banner/NEIncomingBannerController';
+import { NENativeIncomingBannerActionAdapter } from '../banner/NEIncomingBannerActionAdapter';
+import { NECallFloatingController } from '../floating/NECallFloatingController';
+import {
+  NECallFloatingRestoreSource,
+  NENativeCallFloatingRouteAdapter
+} from '../floating/NECallFloatingRouteAdapter';
+import { NECallLocalCanvasBinder } from './NECallLocalCanvasBinder';
 
 /**
  * 通用结果类型
@@ -57,14 +77,6 @@ interface CallParams {
   pushConfig?: NECallPushConfig;
 }
 
-/**
- * 路由信息接口
- */
-interface PreviousRouteInfo {
-  name: string | null;
-  url: string | null;
-}
-
 export class CallManager {
   private static readonly _tag = 'CallManager';
   private static _instance: CallManager = new CallManager();
@@ -84,164 +96,164 @@ export class CallManager {
   // UI 配置（来电横幅等）
   private _uiConfig: NECallUIConfig | null = null;
 
-  // 来电横幅 SubWindow 管理实例
-  private _bannerWidget: IncomingCallBannerWidget | null = null;
+  // 动态 UI 配置（运行时内存态）
+  private _dynamicUIConfig: NECallUIDynamicConfig | null = null;
 
   // 引擎代理（用于接收回调）
   private _engineDelegate: NECallEngineDelegate | null = null;
 
-  // 保存跳转前的路由信息，用于通话结束后返回
-  private _previousRouteName: string | null = null;
-  private _previousRouteUrl: string | null = null;
+  private readonly _presentationCoordinator: NECallPresentationCoordinator =
+    NECallPresentationCoordinator.getInstance();
+  private readonly _incomingBannerController: NEIncomingBannerController =
+    NEIncomingBannerController.getInstance();
+  private readonly _nativeBannerActionAdapter: NENativeIncomingBannerActionAdapter;
+  private readonly _floatingController: NECallFloatingController =
+    NECallFloatingController.getInstance();
+  private readonly _nativeFloatingRouteAdapter: NENativeCallFloatingRouteAdapter;
 
   /**
    * 私有构造函数，单例模式
    */
   private constructor() {
+    this._presentationCoordinator.setNativeActions(new NECallNativePresentationActions(
+      (): void => this.initAudioPlayDeviceAndCamera(
+        CallState.instance.selfUser.callStatus === NECallStatus.ACCEPT
+      ),
+      (): string => CallState.instance.callId
+    ));
+    this._nativeBannerActionAdapter = new NENativeIncomingBannerActionAdapter(
+      async (): Promise<boolean> => {
+        CallUILog.info(CallManager._tag, 'bannerAcceptTapped');
+        const result = await NECallEngine.getInstance().accept();
+        if (result.code !== 0) {
+          CallUILog.error(CallManager._tag, `bannerAccept: accept failed code=${result.code}`);
+          return false;
+        }
+        return true;
+      },
+      async (): Promise<void> => {
+        CallUILog.info(CallManager._tag, 'bannerRejectTapped');
+        const result = await NECallEngine.getInstance().hangup('');
+        if (result.code !== 0) {
+          CallUILog.error(CallManager._tag, `bannerReject: hangup failed code=${result.code}`);
+        }
+      },
+      (): void => {
+        CallUILog.info(CallManager._tag, 'bannerOpenCallingPage');
+        this._presentationCoordinator.openNativeCallingPage();
+      }
+    );
+    this._nativeFloatingRouteAdapter = new NENativeCallFloatingRouteAdapter(
+      (_callId: string, trigger: FloatWindowTrigger): void => {
+        if (trigger === FloatWindowTrigger.MANUAL) {
+          this._presentationCoordinator.closeNativeCallingPageForFloating();
+        }
+      },
+      (callId: string, source: NECallFloatingRestoreSource): void => {
+        this.handleNativeFloatingRestore(callId, source);
+      },
+      (callId: string): void => {
+        if (CallState.instance.callId === callId &&
+          CallState.instance.selfUser.callStatus === NECallStatus.ACCEPT) {
+          this.hangup().then(() => {});
+        }
+      }
+    );
+
     // 注册呼叫接收事件
-    NEEventNotify.getInstance().register(setStateEventOnCallReceived, (arg) => {
+    NEEventNotify.getInstance().register(setStateEventOnCallReceived, () => {
       CallUILog.info(CallManager._tag, `onCallReceived event`);
+      const shouldShowIncomingBanner = this._uiConfig?.enableIncomingBanner === true &&
+        !CallState.instance.isGroupCall();
+      this._presentationCoordinator.onIncoming(
+        NECallPresentationState.incoming(!shouldShowIncomingBanner)
+      ).then(() => {});
       // 来电横幅仅支持 1v1 通话，群呼直接跳转通话页面
-      if (this._uiConfig?.enableIncomingBanner === true && !CallState.instance.isGroupCall()) {
-        // 并发来电检查：若横幅已显示，说明已有一路来电，新来电回复忙线并丢弃
-        if (this._bannerWidget?.isShowing()) {
-          CallUILog.info(CallManager._tag, `secondCallIgnored replyBusy`);
-          NECallEngine.getInstance().hangup('').then(() => {});
-          return;
-        }
+      if (shouldShowIncomingBanner) {
         CallUILog.info(CallManager._tag, `showIncomingBanner enableIncomingBanner=true`);
-        // 构建来电方信息（从 CallState 获取已解析的主叫信息）
-        const callerUser = CallState.instance.caller;
-        const callTypeValue = CallState.instance.callType;
-        // NECallType: AUDIO=1, VIDEO=2；横幅 callType 约定 0=audio, 1=video, 2=group
-        let bannerCallType = 0;
-        if (callTypeValue === NECallType.VIDEO) {
-          bannerCallType = 1;
-        }
-        const callerInfo: CallerInfo = {
-          accountId: callerUser.id ?? '',
-          displayName: callerUser.nickname && callerUser.nickname.length > 0
-            ? callerUser.nickname
-            : (callerUser.id ?? ''),
-          avatarUrl: callerUser.avatar && callerUser.avatar.length > 0
-            ? callerUser.avatar
-            : undefined,
-          callType: bannerCallType
-        };
-
-        // 懒初始化横幅组件
-        if (!this._bannerWidget) {
-          this._bannerWidget = new IncomingCallBannerWidget(this._context!);
-        }
-
-        this._bannerWidget.show(
-          callerInfo,
-          // 接听回调
-          () => {
-            CallUILog.info(CallManager._tag, 'bannerAcceptTapped');
-            NECallEngine.getInstance().accept().then(async (result) => {
-              if (result.code === 0) {
-                // 先销毁 SubWindow（让主窗口恢复控制权），再执行路由跳转
-                await this._bannerWidget?.dismiss();
-                this._bannerWidget = null;
-                router.pushNamedRoute({ name: 'callMainPage' }).catch((err: Error) => {
-                  CallUILog.error(CallManager._tag, `bannerAccept: 跳转通话页面失败:: ${String(err)}`);
-                });
-              } else {
-                CallUILog.error(CallManager._tag, `bannerAccept: accept failed code=${result.code}`);
-                await this._bannerWidget?.dismiss();
-                this._bannerWidget = null;
-              }
-            });
-          },
-          // 拒绝回调
-          () => {
-            CallUILog.info(CallManager._tag, 'bannerRejectTapped');
-            NECallEngine.getInstance().hangup('').then(() => {
-              this._bannerWidget?.dismiss();
-            });
-          },
-          // 点击主体回调（跳全屏来电页）
-          () => {
-            CallUILog.info(CallManager._tag, 'bannerBodyTapped');
-            (async () => {
-              // 先销毁 SubWindow，再跳转，避免 SubWindow 遮挡路由
-              await this._bannerWidget?.dismiss();
-              this._bannerWidget = null;
-              this.launchCallingPage();
-            })();
+        this.showNativeIncomingBanner().then((result: NEIncomingBannerShowResult) => {
+          if (result === NEIncomingBannerShowResult.BUSY) {
+            CallUILog.info(CallManager._tag, 'secondCallIgnored replyBusy');
           }
-        );
+        }).catch((error: Error) => {
+          CallUILog.error(CallManager._tag, `showIncomingBanner failed: ${error.message}`);
+        });
         return;
       }
-      // 跳转到通话页面
-      this.launchCallingPage();
     });
 
     // 订阅通话结束事件，横幅显示期间来电取消/超时时自动关闭
     NEEventNotify.getInstance().register(setStateEventOnCallEnd, () => {
-      if (this._bannerWidget?.isShowing()) {
-        CallUILog.info(CallManager._tag, 'dismissIncomingBanner reason=callEnded');
-        this._bannerWidget.dismiss();
-        this._bannerWidget = null;
-      }
+      const callId = CallState.instance.callId;
+      this._incomingBannerController.dismiss(callId, 'callEnded').then(() => {});
     });
   }
 
-  /**
-   * 启动通话页面
-   */
-  launchCallingPage(): void {
-    CallUILog.info(CallManager._tag, `launchCallingPage`);
-    this.initAudioPlayDeviceAndCamera();
-    try {
-      // 保存当前路由信息，用于通话结束后返回
-      this._saveCurrentRoute();
-      
-      router.pushNamedRoute({
-        name: 'callMainPage'
-      }).catch((err: Error) => {
-        CallUILog.error(CallManager._tag, `跳转通话页面失败:: ${String(err)}`);
-      });
-    } catch (error) {
-      CallUILog.error(CallManager._tag, `跳转通话页面异常:: ${String(error)}`);
+  private createIncomingBannerSnapshot(): NEIncomingBannerSnapshot | null {
+    if (!this._context || CallState.instance.callId.length === 0) {
+      return null;
     }
+    const caller = CallState.instance.caller;
+    return {
+      callId: CallState.instance.callId,
+      context: this._context,
+      callerInfo: {
+        accountId: caller.id ?? '',
+        displayName: caller.nickname && caller.nickname.length > 0
+          ? caller.nickname
+          : (caller.id ?? ''),
+        avatarUrl: caller.avatar && caller.avatar.length > 0 ? caller.avatar : undefined,
+        callType: CallState.instance.callType === NECallType.VIDEO ? 1 : 0
+      }
+    };
   }
 
-  /**
-   * 保存当前路由信息
-   * 注意：由于 HarmonyOS RouterState API 限制，这里简化处理
-   * 实际返回时通过检查路由栈来决定返回方式
-   */
-  private _saveCurrentRoute(): void {
+  private showNativeIncomingBanner(): Promise<NEIncomingBannerShowResult> {
+    const snapshot = this.createIncomingBannerSnapshot();
+    if (!snapshot) {
+      return Promise.reject(new Error('No active incoming call is available for the banner'));
+    }
+    return this._incomingBannerController.show(snapshot, this._nativeBannerActionAdapter);
+  }
+
+  async onCallConnectedPresentation(): Promise<void> {
+    await this._presentationCoordinator.onConnected(NECallPresentationState.connected());
+  }
+
+  async onCallEndedPresentation(
+    closeCallingPage: boolean,
+    stopRingtone: boolean = true
+  ): Promise<void> {
+    await this._presentationCoordinator.onEnded(
+      NECallPresentationState.ended(closeCallingPage, stopRingtone)
+    );
+  }
+
+  private async syncCurrentCallId(): Promise<void> {
     try {
-      const state: router.RouterState | undefined = router.getState();
-      if (state !== undefined) {
-        CallUILog.info(CallManager._tag, `当前路由索引: ${state.index}`);
-        // 由于 RouterState 可能不提供直接访问路由名称/URL 的方式
-        // 这里只记录索引，实际返回时通过 router.back() 或检查路由栈来处理
+      const info = await NECallEngine.getInstance().getCallInfo();
+      if (info?.callId) {
+        CallState.instance.callId = info.callId;
+        CallUILog.info(CallManager._tag, `syncCurrentCallId callId=${info.callId}`);
       }
     } catch (error) {
-      CallUILog.error(CallManager._tag, `保存当前路由信息失败:: ${String(error)}`);
+      CallUILog.warn(CallManager._tag, `syncCurrentCallId failed: ${String(error)}`);
     }
   }
 
-  /**
-   * 获取跳转前的路由信息
-   */
-  getPreviousRoute(): PreviousRouteInfo {
-    return {
-      name: this._previousRouteName,
-      url: this._previousRouteUrl
-    };
+  closeCallingPage(expectedRouteToken?: number): boolean {
+    const closed = this._presentationCoordinator.closeNativeCallingPage(expectedRouteToken);
+    if (closed) {
+      this._presentationCoordinator.clearNativeRouteContext();
+    }
+    return closed;
   }
 
   /**
    * 清除保存的路由信息
    */
   clearPreviousRoute(): void {
-    this._previousRouteName = null;
-    this._previousRouteUrl = null;
+    this._presentationCoordinator.clearNativeRouteContext();
   }
 
   /**
@@ -273,12 +285,20 @@ export class CallManager {
   setUIConfig(uiConfig: NECallUIConfig): void {
     const enableCallToast = uiConfig.enableCallToast ?? ToastUtils.isToastEnabled();
     this._uiConfig = {
+      enableFloatingWindow: uiConfig.enableFloatingWindow,
+      enableFloatingWindowOutOfApp: uiConfig.enableFloatingWindowOutOfApp,
+      audioFloatWindowPage: uiConfig.audioFloatWindowPage,
       enableIncomingBanner: uiConfig.enableIncomingBanner,
       enableCallToast: enableCallToast
     };
+    if (uiConfig.audioFloatWindowPage) {
+      this._floatingController.setAudioFloatWindowContentPath(uiConfig.audioFloatWindowPage);
+    }
+    CallState.instance.enableFloatingWindow = uiConfig.enableFloatingWindow ?? false;
+    CallState.instance.enableFloatingWindowOutOfApp = uiConfig.enableFloatingWindowOutOfApp ?? false;
     ToastUtils.setToastEnabled(enableCallToast);
     CallUILog.info(CallManager._tag,
-      `setUIConfig(enableIncomingBanner:${uiConfig.enableIncomingBanner}, enableCallToast:${enableCallToast})`);
+      `setUIConfig(enableFloatingWindow:${CallState.instance.enableFloatingWindow}, enableFloatingWindowOutOfApp:${CallState.instance.enableFloatingWindowOutOfApp}, enableIncomingBanner:${uiConfig.enableIncomingBanner}, enableCallToast:${enableCallToast})`);
   }
 
   /**
@@ -286,6 +306,15 @@ export class CallManager {
    */
   get uiConfig(): NECallUIConfig | null {
     return this._uiConfig;
+  }
+
+  setDynamicUIConfig(config?: NECallUIDynamicConfig | null): void {
+    this._dynamicUIConfig = config ?? null;
+    CallUILog.info(CallManager._tag, `setDynamicUIConfig`);
+  }
+
+  get dynamicUIConfig(): NECallUIDynamicConfig | null {
+    return this._dynamicUIConfig;
   }
 
   /**
@@ -304,9 +333,10 @@ export class CallManager {
 
     // 保存 Ability Context，供权限请求等场景使用
     this._context = config.context as common.Context;
+    NECallLocalCanvasBinder.getInstance().setContext(this._context);
 
-    // 设置 CallingBellFeature 的 context
-    CallingBellFeature.instance.setContext(config.context);
+    // 设置 Native Presenter 铃声所需的 context
+    this._presentationCoordinator.setNativeContext(config.context);
 
     // 注册引擎观察者
     CallState.instance.registerEngineObserver();
@@ -323,7 +353,8 @@ export class CallManager {
       this._fetchSelfUserInfo(config.accountId);
     } else {
       CallUILog.error(CallManager._tag, `setupEngine failed: code=${result.code}, message=${result.message}`);
-      // TODO: 显示错误提示
+      CallState.instance.unRegisterEngineObserver();
+      throw new Error(`CallKit setup failed: code=${result.code}, message=${result.message ?? ''}`);
     }
   }
 
@@ -351,6 +382,13 @@ export class CallManager {
    */
   releaseEngine(): void {
     CallUILog.info(CallManager._tag, `releaseEngine`);
+    this._incomingBannerController.dismiss(
+      CallState.instance.callId,
+      'releaseEngine',
+      this._nativeBannerActionAdapter
+    ).then(() => {});
+    this._dynamicUIConfig = null;
+    this._presentationCoordinator.resetToNative();
     CallState.instance.unRegisterEngineObserver();
   }
 
@@ -387,6 +425,7 @@ export class CallManager {
     const callResult = await NECallEngine.getInstance().call(params);
 
     if (callResult.code == 0) {
+      await this.syncCurrentCallId();
       let user: User = new User();
       user.id = params.accountId;
       user.callRole = NECallRole.CALLER;
@@ -398,8 +437,7 @@ export class CallManager {
       CallState.instance.scene = NECallScene.SINGLE_CALL;
       CallState.instance.selfUser.callRole = NECallRole.CALLER;
       CallState.instance.selfUser.callStatus = NECallStatus.WAITING;
-      CallingBellFeature.instance.startRing();
-      this.launchCallingPage();
+      await this._presentationCoordinator.onOutgoing(NECallPresentationState.outgoing());
     } else if (
       callResult.code == -2 // ERROR_CURRENT_WRONG_STATE
     ) {
@@ -501,10 +539,7 @@ export class CallManager {
       }
 
       // 开始响铃
-      CallingBellFeature.instance.startRing();
-
-      // 启动通话页面
-      this.launchCallingPage();
+      await this._presentationCoordinator.onOutgoing(NECallPresentationState.outgoing());
 
       CallUILog.info(CallManager._tag, 'startGroupCall success');
     } else if (callResult.code === -2) {
@@ -574,7 +609,7 @@ export class CallManager {
       this._updateUserInfo();
 
       // 启动通话页面
-      this.launchCallingPage();
+      await this._presentationCoordinator.onOutgoing(NECallPresentationState.outgoing(false));
     }
 
     return new NEResult(result.code, result.message ?? '');
@@ -586,15 +621,7 @@ export class CallManager {
    */
   launchGroupCallPage(): void {
     CallUILog.info(CallManager._tag, 'launchGroupCallPage');
-    try {
-      router.pushNamedRoute({
-        name: 'groupCallLaunchPage'
-      }).catch((err: Error) => {
-        CallUILog.error(CallManager._tag, `跳转群呼发起页面失败: ${String(err)}`);
-      });
-    } catch (error) {
-      CallUILog.error(CallManager._tag, `跳转群呼发起页面异常: ${String(error)}`);
-    }
+    this._presentationCoordinator.openNativeGroupCallPage();
   }
 
   /**
@@ -636,7 +663,7 @@ export class CallManager {
         await CallState.instance.handleGroupCallConnected(CallState.instance.callId);
       } else {
         // 1v1 保持原有时序：接听成功后立即停止铃声
-        CallingBellFeature.instance.stopRing();
+        this.onCallConnectedPresentation().then(() => {});
         CallUILog.info(CallManager._tag, 'accept: success, stopped ring');
         CallState.instance.selfUser.callStatus = NECallStatus.ACCEPT;
       }
@@ -647,11 +674,7 @@ export class CallManager {
       } else {
         ToastUtils.showToast(this._context! as common.UIAbilityContext, $r('app.string.call_accept_failed'));
       }
-
-      CallingBellFeature.instance.stopRing();
-      // 清除保存的路由信息
-      this.clearPreviousRoute();
-      router.back();
+      await this.onCallEndedPresentation(true);
     }
 
     return new NEResult(resultCode, resultMessage);
@@ -687,7 +710,7 @@ export class CallManager {
    * 挂断通话
    * @returns 结果
    */
-  async hangup(): Promise<NEResult> {
+  async hangup(channelId: string = '', extraString?: string): Promise<NEResult> {
     CallUILog.info(CallManager._tag, `hangup: isGroupCall=${CallState.instance.isGroupCall()}`);
 
     let resultCode: number = 0;
@@ -707,27 +730,23 @@ export class CallManager {
       resultMessage = groupResult.message ?? '';
     } else {
       // 1v1 场景：使用 NECallEngine.hangup()
-      const engineResult = await NECallEngine.getInstance().hangup('');
+      const engineResult = await NECallEngine.getInstance().hangup(channelId, extraString);
       resultCode = engineResult.code;
       resultMessage = engineResult.message ?? '';
     }
     CallUILog.info(CallManager._tag, `hangup result: code=${resultCode}, message=${resultMessage}`);
 
     // 停止铃声
-    CallingBellFeature.instance.stopRing();
+    await this.onCallEndedPresentation(false);
     CallUILog.info(CallManager._tag, `hangup: stopped ring`);
 
+    await this.stopFloatWindowIfNeeded('hangup');
+    await this._incomingBannerController.dismiss(CallState.instance.callId, 'hangup');
     CallState.instance.selfUser.callStatus = NECallStatus.NONE;
     CallState.instance.cleanState();
 
-    // 清除保存的路由信息并关闭页面
-    this.clearPreviousRoute();
-    try {
-      router.back();
-      CallUILog.info(CallManager._tag, `hangup: router.back() called`);
-    } catch (e) {
-      CallUILog.error(CallManager._tag, `hangup: router.back() failed: ${e}`);
-    }
+    // 关闭页面；Presenter 会在终态关闭完成后清理路由上下文
+    await this.onCallEndedPresentation(true, false);
 
     return new NEResult(resultCode, resultMessage);
   }
@@ -741,18 +760,16 @@ export class CallManager {
     CallUILog.info(CallManager._tag, `ignore: 忽略来电，仅重置本地状态`);
 
     // 停止铃声
-    CallingBellFeature.instance.stopRing();
+    const presentationEnd = this.onCallEndedPresentation(false);
 
     // 重置本地状态，不调用任何服务端 API
+    this.stopFloatWindowIfNeeded('ignore').then(() => {});
+    this._incomingBannerController.dismiss(CallState.instance.callId, 'ignore').then(() => {});
     CallState.instance.selfUser.callStatus = NECallStatus.NONE;
     CallState.instance.cleanState();
 
     // 关闭通话页面
-    try {
-      router.back();
-    } catch (e) {
-      CallUILog.error(CallManager._tag, `ignore: router.back failed: ${e}`);
-    }
+    presentationEnd.then(() => this.onCallEndedPresentation(true, false));
   }
 
   /**
@@ -874,19 +891,7 @@ export class CallManager {
    * @param viewId 视图ID
    */
   async setupLocalView(viewId: string): Promise<void> {
-    CallUILog.info(CallManager._tag, `setupLocalView(viewId:${viewId})`);
-
-    let canvas: NERtcConstants.NERtcVideoCanvas = { canvasId: viewId }
-    canvas.scalingMode = NERtcConstants.NERtcVideoScalingMode.kNERtcVideoScaleCropFill
-
-    if (viewId.length > 0) {
-      //尝试请求权限，否则预览的时候会黑
-      const code = await PermissionUtils.requestMediaPermissions(this._context!, NECallType.VIDEO);
-      if (code != NEErrorCode.SUCCESS) {
-        CallUILog.error(CallManager._tag, 'call: video permission denied');
-      }
-    }
-    NECallEngine.getInstance().setupLocalView(canvas);
+    await NECallLocalCanvasBinder.getInstance().setupLocalView(viewId);
   }
 
   /**
@@ -896,6 +901,11 @@ export class CallManager {
    */
   async setupRemoteView(userId: string, viewId: string): Promise<void> {
     CallUILog.info(CallManager._tag, `setupRemoteView(userId:${userId}, viewId:${viewId})`);
+    if (this._floatingController.shouldKeepVideoCanvas(viewId)) {
+      CallUILog.info(CallManager._tag,
+        `setupRemoteView skipped while system PiP owns the video canvas, userId=${userId}`);
+      return;
+    }
     let canvas: NERtcConstants.NERtcVideoCanvas = { canvasId: viewId }
     canvas.scalingMode = NERtcConstants.NERtcVideoScalingMode.kNERtcVideoScaleCropFill
 
@@ -906,6 +916,109 @@ export class CallManager {
     } else {
       NECallEngine.getInstance().setupRemoteView(canvas);
     }
+  }
+
+  async openFloatWindowWithPageState(trigger: FloatWindowTrigger, uiContext?: UIContext): Promise<NEResult> {
+    CallUILog.info(CallManager._tag,
+      `floatWindow.start.request trigger=${trigger}, enableFloatingWindow=${CallState.instance.enableFloatingWindow}, enableFloatingWindowOutOfApp=${CallState.instance.enableFloatingWindowOutOfApp}, isOpen=${CallState.instance.isOpenFloatWindow}, callType=${CallState.instance.callType}, callStatus=${CallState.instance.selfUser.callStatus}`);
+    if (uiContext !== undefined) {
+      this._presentationCoordinator.setNativeUIContext(uiContext);
+    }
+
+    if (!CallState.instance.enableFloatingWindow) {
+      CallUILog.warn(CallManager._tag, `floatWindow.start.failed trigger=${trigger}, reason=disabled`);
+      return new NEResult(-1, 'Floating window disabled');
+    }
+
+    if (CallState.instance.selfUser.callStatus !== NECallStatus.ACCEPT) {
+      CallUILog.warn(CallManager._tag, `floatWindow.start.failed trigger=${trigger}, reason=not_connected`);
+      return new NEResult(-1, 'Call not connected');
+    }
+
+    if (trigger === FloatWindowTrigger.BACKGROUND && CallState.instance.callType !== NECallType.VIDEO) {
+      CallUILog.info(CallManager._tag, 'floatWindow.start.skip reason=audio_background_subwindow_not_supported');
+      return new NEResult(-1, 'Audio background floating window unsupported');
+    }
+
+    if (trigger === FloatWindowTrigger.BACKGROUND &&
+        !CallState.instance.enableFloatingWindowOutOfApp &&
+        !CallState.instance.isOpenFloatWindow) {
+      CallUILog.info(CallManager._tag, 'floatWindow.start.skip background disabled and no manual float window');
+      return new NEResult(-1, 'Floating window out of app disabled');
+    }
+
+    if (!this._context) {
+      CallUILog.error(CallManager._tag, `floatWindow.start.failed trigger=${trigger}, reason=context_null`);
+      return new NEResult(-1, 'Context not initialized');
+    }
+
+    const success = await this._floatingController.start(
+      this._context,
+      CallState.instance.callId,
+      CallState.instance.callType,
+      trigger,
+      this._nativeFloatingRouteAdapter
+    );
+
+    if (!success) {
+      CallUILog.warn(CallManager._tag, `floatWindow.start.failed trigger=${trigger}, reason=manager_start_failed`);
+      return new NEResult(-1, 'Start floating window failed');
+    }
+
+    CallUILog.info(CallManager._tag, `floatWindow.start.state trigger=${trigger}, isOpen=true`);
+    return new NEResult(0, 'success');
+  }
+
+  handleAppEnterBackground(): void {
+    CallUILog.info(CallManager._tag,
+      `handleAppEnterBackground enableFloatingWindow=${CallState.instance.enableFloatingWindow}, enableFloatingWindowOutOfApp=${CallState.instance.enableFloatingWindowOutOfApp}, isOpen=${CallState.instance.isOpenFloatWindow}, pipPrepared=${this._floatingController.isPipPrepared()}`);
+    this._floatingController.handleAppEnterBackground(
+      CallState.instance.callId,
+      CallState.instance.enableFloatingWindow,
+      CallState.instance.enableFloatingWindowOutOfApp,
+      CallState.instance.selfUser.callStatus === NECallStatus.ACCEPT,
+      CallState.instance.callType
+    );
+  }
+
+  prepareAutoFloatWindowIfNeeded(): void {
+    if (!this._context ||
+        !CallState.instance.enableFloatingWindow ||
+        !CallState.instance.enableFloatingWindowOutOfApp ||
+        CallState.instance.selfUser.callStatus !== NECallStatus.ACCEPT ||
+        CallState.instance.callType !== NECallType.VIDEO) {
+      CallUILog.info(CallManager._tag,
+        `prepareAutoFloatWindow.skip contextReady=${this._context !== null}, enableFloatingWindow=${CallState.instance.enableFloatingWindow}, enableFloatingWindowOutOfApp=${CallState.instance.enableFloatingWindowOutOfApp}, callStatus=${CallState.instance.selfUser.callStatus}, callType=${CallState.instance.callType}`);
+      return;
+    }
+    CallUILog.info(CallManager._tag,
+      `prepareAutoFloatWindow.request prepared=${this._floatingController.isPipPrepared()}, isOpen=${CallState.instance.isOpenFloatWindow}`);
+    this._floatingController.prepareAutoPip(
+      this._context,
+      CallState.instance.callId,
+      this._nativeFloatingRouteAdapter
+    ).then((initialized) => {
+      CallUILog.info(CallManager._tag,
+        `prepareAutoFloatWindow.initCompleted initialized=${initialized}, prepared=${this._floatingController.isPipPrepared()}`);
+    });
+  }
+
+  private handleNativeFloatingRestore(callId: string, source: NECallFloatingRestoreSource): void {
+    if (CallState.instance.callId !== callId) {
+      return;
+    }
+    const restored = this._presentationCoordinator.restoreNativeCallingPageFromFloating();
+    CallUILog.info(CallManager._tag,
+      `floatWindow.restore.request source=${source}, restoredNativePage=${restored}`);
+    if (!restored) {
+      CallUILog.info(CallManager._tag, 'floatWindow.restore.refresh_video_views');
+      NEEventNotify.getInstance().notify(refreshVideoViewsEvent, {});
+    }
+    this.prepareAutoFloatWindowIfNeeded();
+  }
+
+  async stopFloatWindowIfNeeded(_reason: string): Promise<void> {
+    await this._floatingController.disposeForCallEnd(CallState.instance.callId);
   }
 
   /**
@@ -1017,6 +1130,8 @@ export class CallManager {
    */
   async logout(): Promise<void> {
     CallUILog.info(CallManager._tag, `logout()`);
+    await this.stopFloatWindowIfNeeded('logout');
+    this._dynamicUIConfig = null;
     NEEventNotify.getInstance().notify('LOGOUT_SUCCESS_EVENT', {});
     // TODO: 登出 IM
     // await _im.loginService.logout();
@@ -1029,7 +1144,7 @@ export class CallManager {
    */
   async setCallingBell(source: media.AVFileDescriptor | string): Promise<void> {
     CallUILog.info(CallManager._tag, `setCallingBell`);
-    CallingBellFeature.instance.setCustomIncomingRingtone(source);
+    this._presentationCoordinator.setCustomIncomingRingtone(source);
   }
 
   /**
@@ -1055,20 +1170,31 @@ export class CallManager {
    * 初始化音频播放设备和摄像头
    * 群呼默认只开音频，不开视频（用户可手动开启摄像头）
    */
-  initAudioPlayDeviceAndCamera(): void {
+  initAudioPlayDeviceAndCamera(keepCurrentCameraState: boolean = false): void {
     const isGroupCall = CallState.instance.isGroupCall();
     const callType = CallState.instance.callType;
 
-    // 群呼默认只开音频，摄像头关闭
+    if (keepCurrentCameraState) {
+      if (isGroupCall || NECallType.AUDIO == callType) {
+        CallState.instance.isCameraOpen = false;
+      }
+    } else {
+      // 群呼默认只开音频，摄像头关闭
+      if (isGroupCall) {
+        CallState.instance.isCameraOpen = false;  // 默认不开视频
+      } else if (NECallType.AUDIO == callType) {
+        CallState.instance.isCameraOpen = false;
+      } else {
+        CallState.instance.isCameraOpen = true;
+      }
+    }
+
     if (isGroupCall) {
       CallState.instance.isEnableSpeaker = true;
-      CallState.instance.isCameraOpen = false;  // 默认不开视频
     } else if (NECallType.AUDIO == callType) {
       CallState.instance.isEnableSpeaker = false;
-      CallState.instance.isCameraOpen = false;
     } else {
       CallState.instance.isEnableSpeaker = true;
-      CallState.instance.isCameraOpen = true;
     }
 
     // 同步 RTC 层的视频状态（重要：避免 UI 状态与 RTC 状态不一致）
@@ -1080,7 +1206,8 @@ export class CallManager {
       CallState.instance.selfUser.videoAvailable = false;
     }
 
-    CallUILog.info(CallManager._tag, `initAudioPlayDeviceAndCamera: isGroupCall=${isGroupCall}, callType=${callType}, isCameraOpen=${CallState.instance.isCameraOpen}, isEnableSpeaker=${CallState.instance.isEnableSpeaker}`);
+    CallUILog.info(CallManager._tag,
+      `initAudioPlayDeviceAndCamera: isGroupCall=${isGroupCall}, callType=${callType}, keepCurrentCameraState=${keepCurrentCameraState}, isCameraOpen=${CallState.instance.isCameraOpen}, isEnableSpeaker=${CallState.instance.isEnableSpeaker}`);
     CallManager.instance.setSpeakerphoneOn(CallState.instance.isEnableSpeaker);
   }
 
@@ -1101,11 +1228,18 @@ export class CallManager {
    */
   handleLogoutSuccess(): void {
     CallUILog.info(CallManager._tag, `handleLogoutSuccess()`);
+    this._incomingBannerController.dismiss(
+      CallState.instance.callId,
+      'logout',
+      this._nativeBannerActionAdapter
+    ).then(() => {});
+    this.stopFloatWindowIfNeeded('logout_success').then(() => {});
     NECallEngine.getInstance().destroy();
     // 停止铃声
-    CallingBellFeature.instance.stopRing();
+    this.onCallEndedPresentation(false).then(() => {});
     CallState.instance.cleanState();
     CallState.instance.unRegisterEngineObserver();
+    this._presentationCoordinator.resetToNative();
   }
 
   /**
@@ -1120,6 +1254,34 @@ export class CallManager {
     }
     this._uiConfig.enableIncomingBanner = enable;
     CallUILog.info(CallManager._tag, `enableIncomingBanner enable = ${enable}`);
+  }
+
+  enableFloatingWindow(enable: boolean): void {
+    if (!this._uiConfig) {
+      this._uiConfig = {};
+    }
+    this._uiConfig.enableFloatingWindow = enable;
+    CallState.instance.enableFloatingWindow = enable;
+    CallUILog.info(CallManager._tag, `enableFloatingWindow enable = ${enable}`);
+    if (enable) {
+      this.prepareAutoFloatWindowIfNeeded();
+    } else {
+      this._floatingController.setAutoStartEnabled(false, this._nativeFloatingRouteAdapter);
+    }
+  }
+
+  enableFloatingWindowOutOfApp(enable: boolean): void {
+    if (!this._uiConfig) {
+      this._uiConfig = {};
+    }
+    this._uiConfig.enableFloatingWindowOutOfApp = enable;
+    CallState.instance.enableFloatingWindowOutOfApp = enable;
+    CallUILog.info(CallManager._tag, `enableFloatingWindowOutOfApp enable = ${enable}`);
+    if (enable) {
+      this.prepareAutoFloatWindowIfNeeded();
+    } else {
+      this._floatingController.setAutoStartEnabled(false, this._nativeFloatingRouteAdapter);
+    }
   }
 
   /**
@@ -1149,7 +1311,17 @@ export class CallManager {
    */
   showIncomingBanner(): void {
     CallUILog.info(CallManager._tag, `showIncomingBanner`);
-    // TODO: 实现显示来电横幅
+    this.showNativeIncomingBanner().catch((error: Error) => {
+      CallUILog.error(CallManager._tag, `showIncomingBanner failed: ${error.message}`);
+    });
+  }
+
+  cancelIncomingBanner(): void {
+    this._incomingBannerController.dismiss(
+      CallState.instance.callId,
+      'nativeCancel',
+      this._nativeBannerActionAdapter
+    ).then(() => {});
   }
 
   /**
@@ -1159,6 +1331,7 @@ export class CallManager {
   handleAppEnterForeground(): void {
     CallUILog.info(CallManager._tag,
       `handleAppEnterForeground callStatus=${CallState.instance.selfUser.callStatus}`);
+    this._floatingController.handleAppEnterForeground();
 
     // 若横幅模式未开启，跳过横幅重显逻辑
     if (this._uiConfig?.enableIncomingBanner !== true) {
@@ -1168,7 +1341,7 @@ export class CallManager {
     // 若来电仍在进行且横幅未显示，则重新展示横幅
     if (CallState.instance.selfUser.callStatus === NECallStatus.WAITING &&
         CallState.instance.selfUser.callRole !== undefined) {
-      if (!this._bannerWidget?.isShowing()) {
+      if (!this._incomingBannerController.isVisible(CallState.instance.callId)) {
         CallUILog.info(CallManager._tag, `appResumed checkBannerState reShowBanner`);
         // 重新触发来电横幅展示：通过事件系统驱动，复用已有的展示逻辑
         NEEventNotify.getInstance().notify(setStateEventOnCallReceived, {});

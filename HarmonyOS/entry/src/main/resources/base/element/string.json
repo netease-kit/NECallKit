@@ -127,6 +127,14 @@
     {
       "name": "permission_button_goto_settings",
       "value": "Go to Settings"
+    },
+    {
+      "name": "user_already_in_call",
+      "value": "User is already in a call"
+    },
+    {
+      "name": "call_failed",
+      "value": "Call failed"
     }
   ]
 }
