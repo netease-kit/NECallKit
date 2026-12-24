@@ -7,7 +7,7 @@ target 'NLiteAVDemo' do
   use_frameworks!
 
   # 云信基础 SDK
-  pod 'NERtcSDK', '5.9.10'
+  pod 'NERtcSDK', '5.10.18'
   pod 'NIMSDK_LITE', '10.9.76'
 
   #呼叫组件API组件
