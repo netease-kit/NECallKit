@@ -4,10 +4,11 @@
 
 #import "NEVideoInCallController.h"
 #import "NEAISubtitleView.h"
+#import "NECallVideoLayout.h"
 
 @interface NEVideoInCallController ()
 
-@property(nonatomic, assign) BOOL didApplyInitialSmallVideoPosition;
+@property(nonatomic, strong) NECallVideoLayout *videoLayout;
 
 @end
 
@@ -33,7 +34,6 @@
   CGFloat topInset = self.view.safeAreaInsets.top;
   self.smallVideoView.frame = CGRectMake(self.view.bounds.size.width - 20 - 90,
                                          topInset + 20, 90, 160);
-  self.didApplyInitialSmallVideoPosition = topInset > 0;
 
   self.smallVideoView.clipsToBounds = YES;
   self.smallVideoView.layer.cornerRadius = self.radius;
@@ -41,13 +41,16 @@
 
 - (void)viewSafeAreaInsetsDidChange {
   [super viewSafeAreaInsetsDidChange];
-  if (self.didApplyInitialSmallVideoPosition || self.smallVideoView == nil) {
-    return;
+  [self.view setNeedsLayout];
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  if (!self.videoLayout) {
+    self.videoLayout = [[NECallVideoLayout alloc] initWithPrimaryView:self.bigVideoView secondaryView:self.smallVideoView];
+    self.videoLayout.reservesSideControls = YES;
   }
-  CGRect frame = self.smallVideoView.frame;
-  frame.origin.y = self.view.safeAreaInsets.top + 20;
-  self.smallVideoView.frame = frame;
-  self.didApplyInitialSmallVideoPosition = YES;
+  [self.videoLayout updateInView:self.view];
 }
 
 - (void)refreshUI {

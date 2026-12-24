@@ -7,11 +7,13 @@
 
 static NSString *const NEGroupCallExtraInfoTemplate =
     @"{\"source\":\"callkit-demo\",\"scene\":\"group-call\",\"key\":\"extraInfo-test\",\"value\":\"testValue\"}";
+static NSInteger const NEGroupCallDefaultTimeoutSeconds = 30;
 
 @interface GroupSettingViewController ()
 
 @property(nonatomic, strong) UITextField *pushContent;
 @property(nonatomic, strong) UITextField *groupIdTextField;
+@property(nonatomic, strong) UITextField *groupTimeoutTextField;
 @property(nonatomic, strong) UISwitch *extraInfoAutoFillSwitch;
 @property(nonatomic, strong) UITextField *extraInfoTextField;
 
@@ -121,10 +123,30 @@ static NSString *const NEGroupCallExtraInfoTemplate =
       make.right.equalTo(pushSwitch.mas_right);
     }];
 
+    UILabel *timeoutLabel = [self createLabelWithText:@"群呼超时时间（秒）"];
+    [self.view addSubview:timeoutLabel];
+    [timeoutLabel mas_makeConstraints:^(MASConstraintMaker *make) {
+      make.top.equalTo(self.groupIdTextField.mas_bottom).offset(24);
+      make.left.equalTo(pushLabel.mas_left);
+    }];
+
+    self.groupTimeoutTextField = [self createTextField];
+    self.groupTimeoutTextField.placeholder = @"默认 30 秒";
+    NSInteger timeout = self.groupTimeoutSeconds > 0 ? self.groupTimeoutSeconds
+                                                     : NEGroupCallDefaultTimeoutSeconds;
+    self.groupTimeoutTextField.text = [NSString stringWithFormat:@"%ld", (long)timeout];
+    self.groupTimeoutTextField.keyboardType = UIKeyboardTypeNumberPad;
+    [self.view addSubview:self.groupTimeoutTextField];
+    [self.groupTimeoutTextField mas_makeConstraints:^(MASConstraintMaker *make) {
+      make.top.equalTo(timeoutLabel.mas_bottom).offset(12);
+      make.left.equalTo(pushLabel.mas_left);
+      make.right.equalTo(pushSwitch.mas_right);
+    }];
+
     UILabel *autoFillLabel = [self createLabelWithText:@"自动填充 extraInfo"];
     [self.view addSubview:autoFillLabel];
     [autoFillLabel mas_makeConstraints:^(MASConstraintMaker *make) {
-      make.top.equalTo(self.groupIdTextField.mas_bottom).offset(24);
+      make.top.equalTo(self.groupTimeoutTextField.mas_bottom).offset(24);
       make.left.equalTo(pushLabel.mas_left);
     }];
 
@@ -200,6 +222,9 @@ static NSString *const NEGroupCallExtraInfoTemplate =
   if (self.extraInfoTextField.isFirstResponder) {
     return self.extraInfoTextField;
   }
+  if (self.groupTimeoutTextField.isFirstResponder) {
+    return self.groupTimeoutTextField;
+  }
   return nil;
 }
 
@@ -209,7 +234,11 @@ static NSString *const NEGroupCallExtraInfoTemplate =
     NSString *groupId = self.groupIdTextField.text.length > 0 ? self.groupIdTextField.text : nil;
     NSString *extraInfo =
         self.extraInfoTextField.text.length > 0 ? self.extraInfoTextField.text : nil;
-    self.completion(groupId, extraInfo, self.extraInfoAutoFillSwitch.isOn);
+    NSInteger timeout = self.groupTimeoutTextField.text.integerValue;
+    if (timeout <= 0) {
+      timeout = NEGroupCallDefaultTimeoutSeconds;
+    }
+    self.completion(groupId, extraInfo, self.extraInfoAutoFillSwitch.isOn, timeout);
   }
   [self.navigationController popViewControllerAnimated:YES];
   [[UIApplication sharedApplication].keyWindow

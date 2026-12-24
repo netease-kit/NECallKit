@@ -11,9 +11,14 @@
 #import "NECallUILiveCommunicationKitBridge.h"
 #import "NECallUTSBackgroundPipAdapter.h"
 #import "NECallKitUtil.h"
+#import "NECallLayout.h"
 #import "NECallStateManager.h"
 #import "NEInAppWindowManager.h"
 #import "NERtcCallUIKit.h"
+
+@interface NEInAppWindowManager (NECallWindowVisibility)
+- (BOOL)ne_hasVisibleWindow;
+@end
 
 //
 static NSString *const kCallBridgeTag = @"CallBridge";
@@ -152,6 +157,7 @@ static NSString *const kEventInAppFloatWindowStateChanged =
 - (void)logoutOnSuccess:(nullable NECallKitSuccessBlock)successBlock
                  onFail:(nullable NECallKitFailBlock)failBlock {
   NEXKitBaseLogInfo(@"[%@] logout", kCallBridgeTag);
+  [NECallRenderConfigHolder reset];
 
   necallkit_async_main_safe(^{
     [[NERtcCallKit sharedInstance] logout:^(NSError *_Nullable error) {
@@ -368,11 +374,12 @@ static NSString *const kEventInAppFloatWindowStateChanged =
                         (long)UIApplication.sharedApplication.applicationState);
       return;
     }
-    [[NEInAppWindowManager sharedInstance] showInAppSmallWindow];
+    NEInAppWindowManager *manager = [NEInAppWindowManager sharedInstance];
+    [manager showInAppSmallWindow];
     [[NSNotificationCenter defaultCenter]
         postNotificationName:kEventInAppFloatWindowStateChanged
                       object:nil
-                    userInfo:@{@"active" : @YES}];
+                    userInfo:@{@"active" : @([manager ne_hasVisibleWindow])}];
   });
 }
 
@@ -450,6 +457,19 @@ static NSString *const kEventInAppFloatWindowStateChanged =
     [[NECallStateManager sharedInstance] stopObserving];
     [[NECallEngine sharedInstance] destroy];
   });
+}
+
+- (void)switchView {
+  NEXKitBaseLogInfo(@"[%@] switchView", kCallBridgeTag);
+  necallkit_async_main_safe(^{
+    [[NECallLayout currentLayout] switchView];
+  });
+}
+
+- (void)setRenderConfig:(nullable NECallRenderConfig *)config {
+  NEXKitBaseLogInfo(@"[%@] setRenderConfig mode = %@, showAvatar = %d, showNickname = %d",
+                    kCallBridgeTag, config.nativeRenderMode, config.showAvatar, config.showNickname);
+  [NECallRenderConfigHolder updateConfig:config];
 }
 
 + (NSString *)getVersion {

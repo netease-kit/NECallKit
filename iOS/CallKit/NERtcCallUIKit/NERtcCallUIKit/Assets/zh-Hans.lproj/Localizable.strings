@@ -68,3 +68,9 @@
 "single_to_group_invite_already_added"="已添加";
 "single_to_group_invite_already_in_call"="已在通话中";
 "single_to_group_switch_call_type_unsupported"="多人通话中不支持切换通话模式";
+
+"call_more_actions" = "更多";
+"call_minimize" = "最小化";
+"call_switch_camera" = "切换摄像头";
+"call_virtual_background" = "虚拟背景";
+"duo_expanded_earpiece_unsupported" = "展开状态下不支持听筒";

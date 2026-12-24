@@ -147,13 +147,16 @@ static NSArray<NSString *> *NEGroupInvitePresetAccounts(void) {
   setting.groupId = self.groupId;
   setting.extraInfo = self.extraInfo;
   setting.extraInfoAutoFillEnabled = self.extraInfoAutoFillEnabled;
+  setting.groupTimeoutSeconds = self.groupTimeoutSeconds;
   __weak typeof(self) weakSelf = self;
   setting.completion = ^(NSString *_Nullable groupId,
                          NSString *_Nullable extraInfo,
-                         BOOL extraInfoAutoFillEnabled) {
+                         BOOL extraInfoAutoFillEnabled,
+                         NSInteger groupTimeoutSeconds) {
     weakSelf.groupId = groupId;
     weakSelf.extraInfo = extraInfo;
     weakSelf.extraInfoAutoFillEnabled = extraInfoAutoFillEnabled;
+    weakSelf.groupTimeoutSeconds = groupTimeoutSeconds > 0 ? groupTimeoutSeconds : 30;
   };
   [self.navigationController pushViewController:setting animated:YES];
 }
@@ -391,6 +394,8 @@ static NSArray<NSString *> *NEGroupInvitePresetAccounts(void) {
     groupCallParam.remoteUsers = remoteUserIds;
     groupCallParam.groupId = [self currentGroupId];
     groupCallParam.extraInfo = [self currentExtraInfo];
+    NSInteger timeout = self.groupTimeoutSeconds > 0 ? self.groupTimeoutSeconds : 30;
+    [[NEGroupCallKit sharedInstance] setTimeout:(int)timeout];
 
     // 发起群组通话（主叫用户信息会自动获取）
     [[NERtcCallUIKit sharedInstance] groupCallWithParam:groupCallParam];
@@ -702,6 +707,8 @@ static NSArray<NSString *> *NEGroupInvitePresetAccounts(void) {
     groupCallParam.remoteUsers = remoteUserIds;
     groupCallParam.groupId = [self currentGroupId];
     groupCallParam.extraInfo = [self currentExtraInfo];
+    NSInteger timeout = self.groupTimeoutSeconds > 0 ? self.groupTimeoutSeconds : 30;
+    [[NEGroupCallKit sharedInstance] setTimeout:(int)timeout];
 
     // 发起群组通话（主叫用户信息会自动获取）
     [[NERtcCallUIKit sharedInstance] groupCallWithParam:groupCallParam];

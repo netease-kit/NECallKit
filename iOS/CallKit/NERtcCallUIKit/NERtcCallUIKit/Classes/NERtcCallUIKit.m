@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #import "NERtcCallUIKit.h"
+#import "NECallLayoutContext.h"
 #import <NECommonUIKit/UIView+YXToast.h>
 #import <NECoreKit/NECoreKit-Swift.h>
 #import <NECoreKit/XKit.h>
@@ -72,6 +73,17 @@ const NSInteger kGroupCallMaxUsers = 10;
 
 @end
 
+@interface NECallPipGradientCoverView : UIView
+@end
+
+@implementation NECallPipGradientCoverView
+
++ (Class)layerClass {
+  return [CAGradientLayer class];
+}
+
+@end
+
 @interface NERtcCallUIKit () <NECallEngineDelegate,
                               XKitService,
                               NERtcEngineDelegateEx,
@@ -81,7 +93,7 @@ const NSInteger kGroupCallMaxUsers = 10;
                               NEGroupCallKitDelegate,
                               NEGroupCallViewControllerDelegate>
 
-@property(nonatomic, strong) NECallUIKitConfig *config;
+@property(nonatomic, strong, readwrite) NECallUIKitConfig *config;
 
 @property(nonatomic, strong) NECallUIDynamicConfig *currentDynamicUIConfig;
 
@@ -95,7 +107,7 @@ const NSInteger kGroupCallMaxUsers = 10;
 
 @property(nonatomic, strong) NSBundle *bundle;
 
-@property(nonatomic, assign) CGRect originFrame;
+@property(nonatomic, strong) NECallGeometryObserver *callWindowGeometryObserver;
 
 @property(nonatomic, strong) UIView *parentView;
 
@@ -839,27 +851,42 @@ const NSInteger kGroupCallMaxUsers = 10;
 - (UINavigationController *)getKeyWindowNav {
   NEXKitBaseLogInfo(@"call uikit getKeyWindowNav");
   if (self.keywindow == nil) {
-    UIWindow *window = [[UIWindow alloc] init];
-    if (@available(iOS 13.0, *)) {
-      for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes.allObjects) {
-        if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone ||
-            scene.activationState == UISceneActivationStateForegroundActive) {
-          window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    UIWindow *previousWindow = [NEIncomingCallBannerWindow.sharedInstance hostWindow];
+    if (!previousWindow) previousWindow = [NECallLayoutContext hostWindowForView:nil];
+    BOOL allowBackgroundScene =
+        (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone);
+    UIWindowScene *targetScene = [NECallLayoutContext preferredWindowSceneForWindow:previousWindow
+                                                                    allowBackground:allowBackgroundScene];
+    if (!previousWindow && targetScene) {
+      for (UIWindow *candidate in targetScene.windows) {
+        if (!candidate.hidden && candidate.alpha > 0 && candidate.rootViewController &&
+            candidate.windowLevel == UIWindowLevelNormal &&
+            ![NEIncomingCallBannerWindow.sharedInstance isBannerWindow:candidate]) {
+          previousWindow = candidate;
+          break;
         }
       }
     }
-    window.frame = [[UIScreen mainScreen] bounds];
+    CGRect bounds = previousWindow
+        ? [NECallLayoutContext sceneBoundsForWindow:previousWindow]
+        : (targetScene ? targetScene.coordinateSpace.bounds : CGRectZero);
+    if (CGRectIsEmpty(bounds)) bounds = UIScreen.mainScreen.bounds;
+    UIWindow *window = targetScene
+        ? [[UIWindow alloc] initWithWindowScene:targetScene]
+        : [[UIWindow alloc] initWithFrame:bounds];
+    if (CGRectIsEmpty(window.frame)) window.frame = bounds;
     window.windowLevel = UIWindowLevelStatusBar - 1;
     window.backgroundColor = [UIColor clearColor];
     self.keywindow = window;
-    UIWindow *previousWindow = UIApplication.sharedApplication.keyWindow;
-    if ([NEIncomingCallBannerWindow.sharedInstance isBannerWindow:previousWindow]) {
-      UIWindow *hostWindow = [NEIncomingCallBannerWindow.sharedInstance hostWindow];
-      NEXKitBaseLogInfo(@"call uikit use banner host window:%@ instead of banner:%@",
-                        hostWindow, previousWindow);
-      previousWindow = hostWindow;
-    }
     self.preiousKeywindow = previousWindow;
+    // 同 UIWindowScene 下由系统原生同步尺寸与旋转，避免手动 setFrame: 与旋转事务冲突。
+    if (previousWindow && (!window.windowScene || window.windowScene != previousWindow.windowScene)) {
+      self.callWindowGeometryObserver = [[NECallGeometryObserver alloc] initWithHostView:previousWindow];
+      __weak typeof(self) weakSelf = self;
+      self.callWindowGeometryObserver.geometryDidChange = ^{
+        [weakSelf syncCallWindowFrameIfNeeded];
+      };
+    }
     NEXKitBaseLogInfo(@"create new window %@", self.keywindow);
     NEXKitBaseLogInfo(@"self.preiousKeywindow %@", self.preiousKeywindow);
   }
@@ -908,6 +935,8 @@ const NSInteger kGroupCallMaxUsers = 10;
 }
 
 - (void)cleanupCallWindowAfterDismiss {
+  [self.callWindowGeometryObserver removeFromSuperview];
+  self.callWindowGeometryObserver = nil;
   [self.keywindow resignKeyWindow];
   self.keywindow = nil;
   if (self.parentView != nil && self.callViewController.view != self.parentView) {
@@ -1106,41 +1135,47 @@ const NSInteger kGroupCallMaxUsers = 10;
   UINavigationController *nav = (UINavigationController *)self.keywindow.rootViewController;
   UINavigationController *rootNav = (UINavigationController *)nav.presentedViewController;
   UIViewController *rootViewController = rootNav.viewControllers.firstObject;
-  UIScreen *screen = UIScreen.mainScreen;
-  CGFloat width = screen.bounds.size.width;
-  CGFloat height = screen.bounds.size.height;
+  UIWindow *hostWindow = self.preiousKeywindow ?: [NECallLayoutContext hostWindowForView:nil];
+  if (!hostWindow) return;
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:hostWindow];
+  CGSize videoSize = NECallFloatingVideoSize(environment, self.smallVideoSize);
+  CGFloat videoCornerRadius = NECallFloatingVideoCornerRadius(environment);
+  CGFloat width = hostWindow.bounds.size.width;
+  CGFloat height = hostWindow.bounds.size.height;
   if (self.parentView == nil) {
     if ([rootViewController isKindOfClass:NECallViewBaseController.class]) {
       NECallViewBaseController *call = (NECallViewBaseController *)rootViewController;
       self.callViewController = call;
-      self.originFrame = call.view.frame;
       self.parentView = call.view.superview;
       call.recoveryView.backgroundColor = [UIColor grayColor];
       if (callType == NECallTypeVideo) {
-        call.view.frame = CGRectMake(width - self.smallVideoSize.width - call.floatMargin, 54,
-                                     self.smallVideoSize.width, self.smallVideoSize.height);
+        call.view.frame = CGRectMake(width - videoSize.width - call.floatMargin, 54,
+                                     videoSize.width, videoSize.height);
+        call.view.layer.cornerRadius = videoCornerRadius;
       } else {
         call.view.frame = CGRectMake(width - self.smallAudioSize.width - call.floatMargin, 54,
                                      self.smallAudioSize.width, self.smallAudioSize.height);
       }
-      [UIApplication.sharedApplication.keyWindow addSubview:call.view];
+      call.view.frame = [NECallLayoutContext interactiveFrame:
+          NECallClampFloatingFrame(call.view.frame, NECallFloatingAvailableFrame(environment, call.floatMargin)) forView:hostWindow];
+      [hostWindow addSubview:call.view];
     }
   } else {
     NECallViewBaseController *call = (NECallViewBaseController *)self.callViewController;
     CGFloat centerX = call.view.frame.origin.x + call.view.frame.size.width / 2.0;
     if (callType == NECallTypeVideo &&
-        !CGSizeEqualToSize(call.view.bounds.size, self.smallVideoSize)) {
-      CGFloat x = centerX > width / 2.0 ? width - self.smallVideoSize.width - call.floatMargin
+        !CGSizeEqualToSize(call.view.bounds.size, videoSize)) {
+      CGFloat x = centerX > width / 2.0 ? width - videoSize.width - call.floatMargin
                                         : call.floatMargin;
       CGFloat y = call.view.frame.origin.y;
-      if (y + call.view.frame.size.height + self.smallVideoSize.height + call.floatMargin >
+      if (y + call.view.frame.size.height + videoSize.height + call.floatMargin >
           height) {
-        y = height - self.smallVideoSize.height - call.floatMargin;
+        y = height - videoSize.height - call.floatMargin;
       }
-      call.view.frame = CGRectMake(x, y, self.smallVideoSize.width, self.smallVideoSize.height);
+      call.view.frame = CGRectMake(x, y, videoSize.width, videoSize.height);
       call.audioSmallView.hidden = YES;
       call.recoveryView.hidden = NO;
-      call.view.layer.cornerRadius = 0;
+      call.view.layer.cornerRadius = videoCornerRadius;
       call.recoveryView.backgroundColor = [UIColor grayColor];
       dispatch_async(dispatch_get_main_queue(), ^{
         [[NECallEngine sharedInstance] setupRemoteView:call.recoveryView];
@@ -1156,6 +1191,12 @@ const NSInteger kGroupCallMaxUsers = 10;
       call.coverView.hidden = YES;
     }
   }
+  NECallViewBaseController *floatingCall = (NECallViewBaseController *)self.callViewController;
+  floatingCall.view.transform = CGAffineTransformIdentity;
+  floatingCall.view.frame = [NECallLayoutContext interactiveFrame:
+      NECallClampFloatingFrame(floatingCall.view.frame, NECallFloatingAvailableFrame(environment, floatingCall.floatMargin))
+      forView:hostWindow];
+
 }
 
 - (void)onVideoMuted:(BOOL)muted userID:(NSString *)userId {
@@ -1173,27 +1214,43 @@ const NSInteger kGroupCallMaxUsers = 10;
   }
 }
 
+- (void)syncCallWindowFrameIfNeeded {
+  if (!self.keywindow || self.keywindow.hidden || !self.preiousKeywindow) return;
+  if (self.keywindow.windowScene && self.keywindow.windowScene == self.preiousKeywindow.windowScene) {
+    return;
+  }
+  CGRect updated = [NECallLayoutContext sceneBoundsForWindow:self.preiousKeywindow];
+  if (!CGRectIsEmpty(updated) && !CGRectEqualToRect(self.keywindow.frame, updated)) {
+    [UIView performWithoutAnimation:^{
+      self.keywindow.frame = updated;
+    }];
+  }
+}
+
 /// 恢复为非小窗模式
 - (void)restoreNormalMode {
   [self.keywindow makeKeyWindow];
   self.keywindow.hidden = NO;
+  [self syncCallWindowFrameIfNeeded];
   UINavigationController *nav = (UINavigationController *)self.keywindow.rootViewController;
   UINavigationController *rootNav = (UINavigationController *)nav.presentedViewController;
   UIViewController *rootViewController = rootNav.viewControllers.firstObject;
 
   if ([rootViewController isKindOfClass:NECallViewBaseController.class]) {
     NECallViewController *call = (NECallViewController *)rootViewController;
-    call.view.frame = self.originFrame;
+    call.view.transform = CGAffineTransformIdentity;
+    call.view.frame = self.parentView.bounds;
     [self.parentView addSubview:call.view];
+    [call.view setNeedsLayout];
   }
   self.parentView = nil;
   self.callViewController = nil;
 }
 
 - (UIView *)getCoverView {
-  UIView *coverView = [[UIView alloc] init];
+  UIView *coverView = [[NECallPipGradientCoverView alloc] init];
   coverView.translatesAutoresizingMaskIntoConstraints = NO;
-  CAGradientLayer *gradientLayer = [CAGradientLayer layer];
+  CAGradientLayer *gradientLayer = (CAGradientLayer *)coverView.layer;
   gradientLayer.colors = @[
     (__bridge id)[NECallKitUtil colorWithHexString:@"#232529"].CGColor,
     (__bridge id)[NECallKitUtil colorWithHexString:@"#5E6471"].CGColor
@@ -1201,10 +1258,6 @@ const NSInteger kGroupCallMaxUsers = 10;
   gradientLayer.locations = @[ @0.0, @1.0 ];
   gradientLayer.startPoint = CGPointMake(0, 0);
   gradientLayer.endPoint = CGPointMake(0, 1);
-  CGFloat width = 360;
-  CGSize size = CGSizeMake(width, width / 9 * 16);
-  gradientLayer.frame = CGRectMake(0, 0, size.width, size.height);
-  [coverView.layer addSublayer:gradientLayer];
   coverView.hidden = YES;
   return coverView;
 }
@@ -1483,7 +1536,7 @@ const NSInteger kGroupCallMaxUsers = 10;
 #pragma mark - Version
 
 + (NSString *)version {
-  return @"4.8.8";
+  return @"4.9.0";
 
 }
 
@@ -1626,6 +1679,8 @@ const NSInteger kGroupCallMaxUsers = 10;
                             NSLog(@"self window %@", weakSelf.keywindow);
                             NEXKitBaseLogInfo(@"call uikit didDismiss completion");
                           }];
+  [self.callWindowGeometryObserver removeFromSuperview];
+  self.callWindowGeometryObserver = nil;
   [self.keywindow resignKeyWindow];
   self.keywindow = nil;
   if (self.parentView != nil && self.callViewController.view != self.parentView) {
@@ -1645,11 +1700,34 @@ const NSInteger kGroupCallMaxUsers = 10;
         info.callId);
     return;
   }
+  NSString *currentAccid = [NIMSDK.sharedSDK.v2LoginService getLoginUser];
+  NSString *callerAccid = info.callerInfo.imAccid;
+  if (callerAccid.length > 0 && currentAccid.length > 0 &&
+      [callerAccid isEqualToString:currentAccid]) {
+    callerAccid = nil;
+  }
+
   NSMutableArray<GroupCallMember *> *members = [[NSMutableArray alloc] init];
+  NSMutableSet<NSString *> *seenAccids = [[NSMutableSet alloc] init];
   for (GroupCallMember *member in info.calleeList) {
     NEXKitBaseLogInfo(@"current member accid : %@", member.imAccid);
+    if (member.imAccid.length == 0 ||
+        (currentAccid.length > 0 && [member.imAccid isEqualToString:currentAccid]) ||
+        [seenAccids containsObject:member.imAccid]) {
+      continue;
+    }
+    [seenAccids addObject:member.imAccid];
+    [members addObject:member];
   }
-  [members addObjectsFromArray:info.calleeList];
+  if (callerAccid.length > 0 && ![seenAccids containsObject:callerAccid]) {
+    GroupCallMember *callerMember = info.callerInfo;
+    if (!callerMember || ![callerMember.imAccid isEqualToString:callerAccid]) {
+      callerMember = [[GroupCallMember alloc] init];
+      callerMember.imAccid = callerAccid;
+    }
+    [seenAccids addObject:callerAccid];
+    [members addObject:callerMember];
+  }
 
   __weak typeof(self) weakSelf = self;
   [NEDataManager.shareInstance
@@ -1660,14 +1738,31 @@ const NSInteger kGroupCallMaxUsers = 10;
                     NEXKitBaseLogInfo(@"data come, but group call has end");
                     return;
                   }
-                  NSMutableArray *neUsers = [[NSMutableArray alloc] init];
-                  NEGroupUser *neUser;
+                  NSMutableArray<NEGroupUser *> *neUsers = [[NSMutableArray alloc] init];
+                  NEGroupUser *neUser = nil;
                   for (NEGroupUser *user in users) {
-                    if ([user.imAccid isEqualToString:info.callerInfo.imAccid]) {
+                    if (user.imAccid.length == 0 ||
+                        (currentAccid.length > 0 && [user.imAccid isEqualToString:currentAccid])) {
+                      continue;
+                    }
+                    if (callerAccid.length > 0 && [user.imAccid isEqualToString:callerAccid]) {
                       neUser = user;
                     } else {
                       [neUsers addObject:user];
                     }
+                  }
+                  if (neUser == nil && neUsers.count > 0) {
+                    NSUInteger fallbackIndex = 0;
+                    for (NSUInteger idx = 0; idx < neUsers.count; idx++) {
+                      NEGroupUser *candidate = neUsers[idx];
+                      if (candidate.state == GroupMemberStateAccept ||
+                          candidate.state == GroupMemberStateInChannel) {
+                        fallbackIndex = idx;
+                        break;
+                      }
+                    }
+                    neUser = neUsers[fallbackIndex];
+                    [neUsers removeObjectAtIndex:fallbackIndex];
                   }
 
                   NEGroupCallViewController *groupCall =

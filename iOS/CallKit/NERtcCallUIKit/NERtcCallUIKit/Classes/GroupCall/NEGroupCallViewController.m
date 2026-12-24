@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #import "NEGroupCallViewController.h"
+#import "NECallAdaptiveControls.h"
 #import <Masonry/Masonry.h>
 #import <NECommonUIKit/UIView+YXToast.h>
 #import <NERtcCallKit/NERtcCallKit.h>
@@ -24,6 +25,8 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
 
 @property(nonatomic, strong) NSMutableArray<NEGroupUser *> *datas;
 
+@property(nonatomic, strong) NSMutableArray<NEGroupUser *> *calledUsers;
+
 @property(nonatomic, strong) NSMutableSet<NSString *> *busyMemberAccids;
 
 @property(nonatomic, assign) BOOL isCalled;
@@ -43,6 +46,11 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
 @property(nonatomic, strong) NEExpandButton *inviteBtn;
 
 @property(nonatomic, strong) UILabel *timerLabel;
+@property(nonatomic, strong) NECallViewPlacement *ne_timerPlacement;
+@property(nonatomic, strong) UIFont *ne_originalTimerFont;
+@property(nonatomic, strong) NSDictionary *ne_originalTimerPresentation;
+@property(nonatomic, strong) UIImage *ne_originalSwitchCameraImage;
+@property(nonatomic, strong) UIImage *ne_originalInviteImage;
 
 @property(nonatomic, strong) NSTimer *timer;
 
@@ -55,6 +63,90 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
 
 @implementation NEGroupCallViewController
 
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  if (self.operationView.superview != self.view) return;
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self.view];
+  [self syncSpeakerForExpandedDuo:[NECallLayoutContext isDuoUnfoldedForView:self.view]];
+  // Duo 仅在被叫等待接听时使用单按钮等待态。发起群呼沿用接通后的完整会控，
+  // 这样摄像头、麦克风、扬声器和邀请入口，以及计时布局从呼出开始就可见。
+  BOOL waiting = self.isCalled && self.calledController != nil;
+  [self.operationView ne_setGroupWaitingPresentation:environment.usesSideControls && waiting];
+  self.cameraBtn.hidden = environment.usesSideControls && waiting;
+  self.inviteBtn.hidden = !self.showInviteButton || (environment.usesSideControls && waiting);
+  [self updateSwitchCameraIconForDuo:environment.usesSideControls && !waiting];
+  [self updateInviteIconForDuo:environment.usesSideControls && !waiting];
+  if (environment.usesSideControls) {
+    self.inviteBtn.alpha = 1;
+    UIButton *directInvite = (!waiting && self.showInviteButton && !self.inviteBtn.hidden) ? self.inviteBtn : nil;
+    [self.operationView ne_setSupplementaryMenuItems:@[] durationLabel:self.timerLabel];
+    [self.operationView ne_setGroupControlsWithCameraButton:waiting ? nil : self.cameraBtn
+                                              inviteButton:directInvite];
+    if (!self.ne_timerPlacement) {
+      self.ne_timerPlacement = [[NECallViewPlacement alloc] initWithView:self.timerLabel];
+      self.ne_originalTimerFont = self.timerLabel.font;
+      self.ne_originalTimerPresentation = @{
+        @"background": self.timerLabel.backgroundColor ?: NSNull.null,
+        @"radius": @(self.timerLabel.layer.cornerRadius),
+        @"masksToBounds": @(self.timerLabel.layer.masksToBounds)
+      };
+      self.timerLabel.font = [UIFont boldSystemFontOfSize:16];
+      self.timerLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+      self.timerLabel.layer.cornerRadius = 24;
+      self.timerLabel.layer.masksToBounds = YES;
+    }
+    CGRect overlay = NECallOverlayFrame(environment);
+    if (!CGRectIsEmpty(overlay)) {
+      CGFloat timerHeight = 48;
+      CGFloat timerWidth = MAX(67, [self.timerLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, timerHeight)].width + 16);
+      CGRect timer = CGRectMake(CGRectGetMinX(overlay) + 24, CGRectGetMinY(overlay) + 24, timerWidth, timerHeight);
+      [self.ne_timerPlacement applyFrame:timer];
+    }
+  } else {
+    self.inviteBtn.alpha = 1;
+    [self.operationView ne_setSupplementaryMenuItems:@[] durationLabel:nil];
+    [self.operationView ne_restoreGroupControls];
+    if (self.ne_timerPlacement) {
+      [self.ne_timerPlacement restore];
+      if (self.ne_originalTimerFont) self.timerLabel.font = self.ne_originalTimerFont;
+      id background = self.ne_originalTimerPresentation[@"background"];
+      self.timerLabel.backgroundColor = background == NSNull.null ? nil : background;
+      self.timerLabel.layer.cornerRadius = [self.ne_originalTimerPresentation[@"radius"] doubleValue];
+      self.timerLabel.layer.masksToBounds = [self.ne_originalTimerPresentation[@"masksToBounds"] boolValue];
+      self.ne_originalTimerPresentation = nil;
+      self.ne_originalTimerFont = nil;
+      self.ne_timerPlacement = nil;
+    }
+  }
+  [self.operationView ne_updateLayoutWithEnvironment:environment legacyScale:self.factor];
+}
+
+- (void)updateSwitchCameraIconForDuo:(BOOL)duo {
+  if (!_cameraBtn) return;
+  if (!self.ne_originalSwitchCameraImage) {
+    self.ne_originalSwitchCameraImage = [_cameraBtn imageForState:UIControlStateNormal];
+  }
+  NSBundle *bundle = [NSBundle bundleForClass:[NERtcCallUIKit class]];
+  UIImage *image = duo ? [UIImage imageNamed:@"duo_switch_camera"
+                                      inBundle:bundle
+                 compatibleWithTraitCollection:nil]
+                       : self.ne_originalSwitchCameraImage;
+  if (image) [_cameraBtn setImage:image forState:UIControlStateNormal];
+}
+
+- (void)updateInviteIconForDuo:(BOOL)duo {
+  if (!_inviteBtn) return;
+  if (!self.ne_originalInviteImage) {
+    self.ne_originalInviteImage = [_inviteBtn imageForState:UIControlStateNormal];
+  }
+  NSBundle *bundle = [NSBundle bundleForClass:[NERtcCallUIKit class]];
+  UIImage *image = duo ? [UIImage imageNamed:@"duo_invite_button"
+                                      inBundle:bundle
+                 compatibleWithTraitCollection:nil]
+                       : self.ne_originalInviteImage;
+  if (image) [_inviteBtn setImage:image forState:UIControlStateNormal];
+}
+
 @synthesize extraInfo = _extraInfo;
 
 - (void)dealloc {
@@ -65,6 +157,7 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
   self = [super init];
   if (self) {
     self.datas = [[NSMutableArray alloc] init];
+    self.calledUsers = [[NSMutableArray alloc] init];
     self.busyMemberAccids = [[NSMutableSet alloc] init];
     self.caller = caller;
     self.isCalled = isCalled;
@@ -167,6 +260,16 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
 #pragma mark - UI
 
 - (void)setupCalledMaskUI {
+  [self.calledUsers removeAllObjects];
+  if (self.caller.imAccid.length > 0) {
+    [self.calledUsers addObject:self.caller];
+  }
+  for (NEGroupUser *user in self.datas) {
+    if (user.imAccid.length == 0 || [user.imAccid isEqualToString:self.caller.imAccid]) {
+      continue;
+    }
+    [self.calledUsers addObject:user];
+  }
   self.calledController = [[NEGroupCalledViewController alloc] initWithCaller:self.caller];
   [self.calledController changeUsers:self.datas];
   [self addChildViewController:self.calledController];
@@ -175,6 +278,7 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
   [self.calledController.view mas_makeConstraints:^(MASConstraintMaker *make) {
     make.edges.equalTo(self.view);
   }];
+  [self queryCurrentGroupMembersForCalledUI];
 }
 
 - (void)setupInCallUI {
@@ -236,6 +340,7 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
 - (void)figureTimer {
   self.timerCount++;
   self.timerLabel.text = [self timeFormatted:self.timerCount];
+  [self.view setNeedsLayout];
 }
 
 - (NSString *)timeFormatted:(int)totalSeconds {
@@ -334,7 +439,7 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
   [self startTimer];
 }
 
-- (void)queryCurrentGroupMembersForExternalAccept {
+- (void)queryCurrentGroupMembersForCalledUI {
   if (!self.isCalled || self.calledController == nil) {
     return;
   }
@@ -349,13 +454,166 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
   [[NEGroupCallKit sharedInstance]
       groupQueryMembers:param
              completion:^(NSError *_Nullable error, GroupQueryMembersResult *_Nullable result) {
-               if (error != nil) {
-                 NEXKitBaseLogInfo(@"query group members for external accept failed: %@",
+               if (error != nil || result == nil) {
+                 NEXKitBaseLogInfo(@"query group members for called UI failed: %@",
                                    error.localizedDescription);
                  return;
                }
-               [weakSelf syncCalledUIAfterExternalGroupAcceptWithMembers:result.calleeList];
+               dispatch_async(dispatch_get_main_queue(), ^{
+                 __strong typeof(weakSelf) strongSelf = weakSelf;
+                 if (!strongSelf || !strongSelf.isCalled || strongSelf.calledController == nil) {
+                   return;
+                 }
+                 if (result.callId.length > 0 && strongSelf.callId.length > 0 &&
+                     ![result.callId isEqualToString:strongSelf.callId]) {
+                   return;
+                 }
+                 [strongSelf syncCalledUIAfterExternalGroupAcceptWithMembers:result.calleeList];
+                 if (strongSelf.calledController == nil) {
+                   return;
+                 }
+                 [strongSelf refreshCalledUIWithQueryResult:result];
+               });
              }];
+}
+
+- (void)refreshCalledUIWithQueryResult:(GroupQueryMembersResult *)result {
+  NSString *currentAccid = [NIMSDK.sharedSDK.v2LoginService getLoginUser];
+  NSString *preferredCallerAccid = result.callerInfo.imAccid;
+  if (preferredCallerAccid.length > 0 && currentAccid.length > 0 &&
+      [preferredCallerAccid isEqualToString:currentAccid]) {
+    preferredCallerAccid = nil;
+  }
+
+  NSMutableArray<GroupCallMember *> *activeMembers = [[NSMutableArray alloc] init];
+  NSMutableSet<NSString *> *seenAccids = [[NSMutableSet alloc] init];
+  for (GroupCallMember *member in result.calleeList) {
+    if (member.imAccid.length == 0 || member.state == GroupMemberStateHangup ||
+        (currentAccid.length > 0 && [member.imAccid isEqualToString:currentAccid]) ||
+        [seenAccids containsObject:member.imAccid]) {
+      continue;
+    }
+    [seenAccids addObject:member.imAccid];
+    [activeMembers addObject:member];
+  }
+  if (preferredCallerAccid.length > 0 && ![seenAccids containsObject:preferredCallerAccid]) {
+    GroupCallMember *callerMember = result.callerInfo ?: [[GroupCallMember alloc] init];
+    callerMember.imAccid = preferredCallerAccid;
+    [seenAccids addObject:preferredCallerAccid];
+    [activeMembers addObject:callerMember];
+  }
+  if (activeMembers.count == 0) {
+    return;
+  }
+
+  __weak typeof(self) weakSelf = self;
+  [[NEDataManager shareInstance]
+      fetchUserWithMembers:activeMembers
+                completion:^(NSError *_Nullable error, NSArray<NEGroupUser *> *_Nonnull users) {
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) strongSelf = weakSelf;
+                    if (!strongSelf || !strongSelf.isCalled ||
+                        strongSelf.calledController == nil) {
+                      return;
+                    }
+                    [strongSelf applyCalledUsers:users
+                                    hangupAccids:nil
+                            preferredCallerAccid:preferredCallerAccid
+                                      replaceAll:YES];
+                  });
+                }];
+}
+
+- (void)applyCalledUsers:(NSArray<NEGroupUser *> *)users
+            hangupAccids:(nullable NSSet<NSString *> *)hangupAccids
+    preferredCallerAccid:(nullable NSString *)preferredCallerAccid
+              replaceAll:(BOOL)replaceAll {
+  if (!self.isCalled || self.calledController == nil) {
+    return;
+  }
+  NSString *currentAccid = [NIMSDK.sharedSDK.v2LoginService getLoginUser];
+
+  NSMutableArray<NEGroupUser *> *merged = [[NSMutableArray alloc] init];
+  NSMutableDictionary<NSString *, NSNumber *> *indexByAccid = [[NSMutableDictionary alloc] init];
+
+  if (!replaceAll) {
+    for (NEGroupUser *existing in self.calledUsers) {
+      if (existing.imAccid.length == 0 ||
+          (currentAccid.length > 0 && [existing.imAccid isEqualToString:currentAccid]) ||
+          [hangupAccids containsObject:existing.imAccid]) {
+        continue;
+      }
+      if (indexByAccid[existing.imAccid] == nil) {
+        indexByAccid[existing.imAccid] = @(merged.count);
+        [merged addObject:existing];
+      }
+    }
+  }
+
+  for (NEGroupUser *user in users) {
+    if (user.imAccid.length == 0 ||
+        (currentAccid.length > 0 && [user.imAccid isEqualToString:currentAccid]) ||
+        user.state == GroupMemberStateHangup ||
+        [hangupAccids containsObject:user.imAccid]) {
+      continue;
+    }
+    NSNumber *existingIndex = indexByAccid[user.imAccid];
+    if (existingIndex != nil) {
+      merged[existingIndex.unsignedIntegerValue] = user;
+    } else {
+      indexByAccid[user.imAccid] = @(merged.count);
+      [merged addObject:user];
+    }
+  }
+
+  [self.calledUsers removeAllObjects];
+  [self.calledUsers addObjectsFromArray:merged];
+
+  NEGroupUser *resolvedCaller = nil;
+  NSString *existingCallerAccid = self.caller.imAccid;
+  if (existingCallerAccid.length > 0 &&
+      (currentAccid.length == 0 || ![existingCallerAccid isEqualToString:currentAccid])) {
+    NSNumber *callerIndex = indexByAccid[existingCallerAccid];
+    resolvedCaller = callerIndex != nil ? merged[callerIndex.unsignedIntegerValue] : self.caller;
+  }
+  if (resolvedCaller == nil && preferredCallerAccid.length > 0 &&
+      (currentAccid.length == 0 || ![preferredCallerAccid isEqualToString:currentAccid])) {
+    NSNumber *preferredIndex = indexByAccid[preferredCallerAccid];
+    if (preferredIndex != nil) {
+      resolvedCaller = merged[preferredIndex.unsignedIntegerValue];
+    }
+  }
+  if (resolvedCaller == nil && merged.count > 0) {
+    for (NEGroupUser *candidate in merged) {
+      if (candidate.state == GroupMemberStateAccept ||
+          candidate.state == GroupMemberStateInChannel) {
+        resolvedCaller = candidate;
+        break;
+      }
+    }
+    if (resolvedCaller == nil) {
+      resolvedCaller = merged.firstObject;
+    }
+  }
+
+  if (resolvedCaller != nil) {
+    self.caller = resolvedCaller;
+    [self.calledController updateCaller:resolvedCaller];
+  }
+
+  NSMutableArray<NEGroupUser *> *otherUsers = [[NSMutableArray alloc] init];
+  for (NEGroupUser *user in merged) {
+    if (resolvedCaller.imAccid.length > 0 &&
+        [user.imAccid isEqualToString:resolvedCaller.imAccid]) {
+      continue;
+    }
+    [otherUsers addObject:user];
+  }
+  [self.calledController changeUsers:otherUsers];
+}
+
+- (void)queryCurrentGroupMembersForExternalAccept {
+  [self queryCurrentGroupMembersForCalledUI];
 }
 
 - (void)appWillEnterForeground:(NSNotification *)notification {
@@ -368,6 +626,7 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
   [self.calledController removeFromParentViewController];
   [self.calledController.view removeFromSuperview];
   self.calledController = nil;
+  [self.view setNeedsLayout];
   GroupAcceptParam *param = [[GroupAcceptParam alloc] init];
   param.callId = self.callId;
   __weak typeof(self) weakSelf = self;
@@ -441,6 +700,7 @@ NSString *const kGroupCallKitDismissNoti = @"kGroupCallKitDismissNoti";
 - (void)refreshCollection {
   NEXKitBaseLogInfo(@"refreshCollection data count %lu", (unsigned long)self.datas.count);
   [self.inCallController changeUsers:[self chunkArray:self.datas withSize:4]];
+  [self.view setNeedsLayout];
 }
 /*
 #pragma mark - Navigation
@@ -491,7 +751,18 @@ navigation
        }];
 }
 
+- (void)syncSpeakerForExpandedDuo:(BOOL)expanded {
+  if (!expanded || !_operationView || !_operationView.speakerBtn.selected) return;
+  [NERtcEngine.sharedEngine setLoudspeakerMode:YES];
+  _operationView.speakerBtn.selected = NO;
+}
+
 - (void)operationSpeakerClick:(UIButton *)btn {
+  if ([NECallLayoutContext isDuoUnfoldedForView:self.view]) {
+    [self syncSpeakerForExpandedDuo:YES];
+    [self.view ne_makeToast:[NECallKitUtil localizableWithKey:@"duo_expanded_earpiece_unsupported"]];
+    return;
+  }
   int ret = [NERtcEngine.sharedEngine setLoudspeakerMode:btn.selected];
   if (ret == 0) {
     btn.selected = !btn.selected;
@@ -657,6 +928,7 @@ navigation
   [self syncCalledUIAfterExternalGroupAcceptWithMembers:members];
   __weak typeof(self) weakSelf = self;
   NSMutableArray *filters = [[NSMutableArray alloc] init];
+  NSMutableSet<NSString *> *hangupAccids = [[NSMutableSet alloc] init];
   for (GroupCallMember *member in members) {
     NEXKitBaseLogInfo(@"memmber state : %lu member video : %d", member.state, member.isOpenVideo);
     BOOL isBusy = member.imAccid.length > 0 && member.state == GroupMemberStateHangup &&
@@ -674,6 +946,8 @@ navigation
     }
     if (member.state != GroupMemberStateHangup) {
       [filters addObject:member];
+    } else if (member.imAccid.length > 0) {
+      [hangupAccids addObject:member.imAccid];
     }
   }
 
@@ -698,6 +972,12 @@ navigation
                   [weakSelf.datas removeAllObjects];
                   [weakSelf.datas addObjectsFromArray:users];
                   [weakSelf refreshCollection];
+                  if (weakSelf.isCalled && weakSelf.calledController != nil) {
+                    [weakSelf applyCalledUsers:users
+                                  hangupAccids:hangupAccids
+                          preferredCallerAccid:nil
+                                    replaceAll:NO];
+                  }
                 }];
 }
 

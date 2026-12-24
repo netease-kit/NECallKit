@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #import "NESingleToGroupCoordinator.h"
+#import "NECallLayoutContext.h"
 #import <NECommonUIKit/UIView+YXToast.h>
 #import <NIMSDK/NIMSDK.h>
 #import <NEXKitBase/NEXKitBase.h>
@@ -45,6 +46,7 @@
 @property(nonatomic, strong) NSMutableSet<NSString *> *closedInvitees;
 @property(nonatomic, strong) NSLayoutConstraint *inviteButtonTopConstraint;
 @property(nonatomic, strong) NSLayoutConstraint *inviteButtonRightConstraint;
+@property(nonatomic, strong) NECallViewPlacement *invitePlacement;
 @property(nonatomic, copy) NSString *lastInviteEntryLogState;
 
 @end
@@ -66,6 +68,10 @@
     _closedInvitees = [[NSMutableSet alloc] init];
   }
   return self;
+}
+
+- (UIButton *)ne_inviteButton {
+  return _inviteMembersButton;
 }
 
 - (BOOL)hasEnteredSingleToGroupMode {
@@ -106,9 +112,28 @@
 }
 
 - (void)updateInviteEntryLayoutForMultiMode:(BOOL)isMultiMode {
+  // 邀请按钮被 Duo 侧栏（1v1 音频或单转多）托管在 UIStackView 内时，禁止对其施加外部 placement，
+  // 否则 NECallViewPlacement 会摘除并在恢复时错误激活 UIStackView 内部约束导致功能栏错位。
+  if (self.inviteMembersButton.superview &&
+      self.inviteMembersButton.superview != self.containerView) return;
+
   self.inviteButtonTopConstraint.constant = [self inviteButtonTopConstantForMultiMode:isMultiMode];
   self.inviteButtonRightConstraint.constant =
       [self inviteButtonRightConstantForMultiMode:isMultiMode];
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self.containerView];
+  if (!environment.usesSideControls) [self.invitePlacement restore];
+  if (environment.usesSideControls && self.inviteMembersButton.superview) {
+    if (!self.invitePlacement) self.invitePlacement = [[NECallViewPlacement alloc] initWithView:self.inviteMembersButton];
+    CGRect safe = NECallSafeContentFrame(environment);
+    CGRect frame = CGRectMake(CGRectGetMaxX(safe) - 138,CGRectGetMinY(safe) + 18,44,44);
+    [self.invitePlacement applyFrame:[NECallLayoutContext interactiveFrame:frame forView:self.containerView]];
+  }
+
+}
+
+- (void)ne_prepareInviteButtonForGroupControls {
+  [self.invitePlacement restore];
+  self.invitePlacement = nil;
 }
 
 - (CGFloat)inviteButtonTopConstantForMultiMode:(BOOL)isMultiMode {
@@ -147,6 +172,7 @@
       self.lastInviteEntryLogState = logState;
     }
     self.inviteMembersButton.hidden = YES;
+    [self.containerView setNeedsLayout];
     return;
   }
   id<NECallUIKitDelegate> delegate = [NERtcCallUIKit sharedInstance].delegate;
@@ -159,6 +185,7 @@
   NSInteger remainingCount = [self remainingInviteCount];
   BOOL shouldShow = enabled && hasSelector && capabilityReady && remainingCount > 0;
   self.inviteMembersButton.hidden = !shouldShow;
+  [self.containerView setNeedsLayout];
   NSString *logState = [NSString stringWithFormat:@"show=%d|enabled=%d|selector=%d|cap=%d|"
                                                  @"remain=%ld|status=%ld|small=%d",
                                                  shouldShow, enabled, hasSelector, capabilityReady,

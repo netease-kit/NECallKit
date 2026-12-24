@@ -10,6 +10,7 @@
 #import "NECallKitUtil.h"
 #import "NECallStateManager.h"
 #import "NERtcCallUIKit.h"
+#import "NECallRenderConfig.h"
 
 static NSString *const kCallLayoutAudioViewTag = @"CallLayoutAudioView";
 
@@ -64,6 +65,31 @@ static NSString *const kCallLayoutAudioViewTag = @"CallLayoutAudioView";
   return self;
 }
 
+- (void)applyCallUIConfig {
+  NECallRenderConfig *config = [NECallRenderConfigHolder config];
+  if (config == nil) {
+    return;
+  }
+  // 显隐布尔值已由调用方（UTS 层）按「模式默认值 + 显式覆盖」解析完成。
+  if (!config.showAvatar) {
+    _remoteAvatarView.hidden = YES;
+    _remoteBigAvatorView.hidden = YES;
+    _backgroundAvatarView.hidden = YES;
+  }
+  if (!config.showNickname) {
+    _titleLabel.hidden = YES;
+    _centerTitleLabel.hidden = YES;
+  }
+  if (!config.showCallTips) {
+    _centerSubtitleLabel.hidden = YES;
+  }
+  if (!config.showBackground) {
+    _backgroundAvatarView.hidden = YES;
+    _backgroundBlurView.hidden = YES;
+    _backgroundDimView.hidden = YES;
+  }
+}
+
 - (void)setupUI {
   self.backgroundColor = [UIColor blackColor];
 
@@ -75,6 +101,7 @@ static NSString *const kCallLayoutAudioViewTag = @"CallLayoutAudioView";
     // 通话中状态：显示原来的布局
     [self setupInCallUI];
   }
+  [self applyCallUIConfig];
 }
 
 - (void)setupCallingUI {
@@ -178,6 +205,7 @@ static NSString *const kCallLayoutAudioViewTag = @"CallLayoutAudioView";
   if (self.centerSubtitleLabel) {
     self.centerSubtitleLabel.hidden = YES;
   }
+  [self applyCallUIConfig];
 }
 
 - (void)setupCallingBackground {
@@ -397,6 +425,7 @@ static NSString *const kCallLayoutAudioViewTag = @"CallLayoutAudioView";
       ]];
     }
   }
+  [self applyCallUIConfig];
 }
 
 - (UIImageView *)remoteAvatarView {
@@ -481,6 +510,7 @@ static NSString *const kCallLayoutAudioViewTag = @"CallLayoutAudioView";
     ]];
   }
   [self updateCallingBackground];
+  [self applyCallUIConfig];
 }
 
 - (UIView *)getDefaultHeaderView:(NSString *)accid

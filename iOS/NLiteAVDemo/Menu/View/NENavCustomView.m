@@ -13,6 +13,7 @@
   return self;
 }
 - (void)initUI {
+  // 背景图由首页根视图铺满，导航栏保持透明，避免状态栏和导航栏之间出现黑色断层。
   self.backgroundColor = [UIColor clearColor];
   UIView *bgView = [[UIView alloc] init];
   [self addSubview:bgView];

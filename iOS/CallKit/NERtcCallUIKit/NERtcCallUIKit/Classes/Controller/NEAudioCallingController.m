@@ -3,12 +3,21 @@
 // found in the LICENSE file.
 
 #import "NEAudioCallingController.h"
+#import "NECallLayoutContext.h"
 
 @interface NEAudioCallingController ()
 
 @end
 
 @implementation NEAudioCallingController
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  BOOL usesSideControls = [NECallLayoutContext environmentForView:self.view].usesSideControls;
+  // Duo 呼出页只保留居中的取消按钮；普通 iPhone 继续显示原有音频操作。
+  self.microphoneBtn.hidden = usesSideControls;
+  self.speakerBtn.hidden = usesSideControls;
+}
 
 - (void)viewDidLoad {
   [super viewDidLoad];

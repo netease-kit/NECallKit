@@ -8,16 +8,44 @@
 #import <SDWebImage/SDWebImage.h>
 #import "NECallKitUtil.h"
 #import "NERtcCallUIKit.h"
+#import "NECallLayoutContext.h"
+
+@interface NECallFloatingGradientCoverView : UIView
+@end
+
+@implementation NECallFloatingGradientCoverView
+
++ (Class)layerClass {
+  return [CAGradientLayer class];
+}
+
+@end
 
 @interface NECallViewBaseController ()
 
 @property(nonatomic, assign) BOOL isPlaying;
 
 @property(nonatomic, assign) CallRingType ringType;
+@property(nonatomic, strong) NECallGeometryObserver *floatingGeometryObserver;
+@property(nonatomic, assign) CGRect previousFloatingAvailableFrame;
+@property(nonatomic, assign) UIViewAutoresizing normalAutoresizingMask;
+@property(nonatomic, assign) BOOL adaptiveFloatingVideoApplied;
 
 @end
 
 @implementation NECallViewBaseController
+
+- (void)setIsSmallWindow:(BOOL)isSmallWindow {
+  if (_isSmallWindow == isSmallWindow) return;
+  if (isSmallWindow) {
+    self.normalAutoresizingMask = self.view.autoresizingMask;
+    self.view.autoresizingMask = UIViewAutoresizingNone;
+  } else {
+    self.view.autoresizingMask = self.normalAutoresizingMask;
+  }
+  _isSmallWindow = isSmallWindow;
+  [self.view setNeedsLayout];
+}
 
 - (instancetype)init {
   self = [super init];
@@ -37,6 +65,7 @@
 }
 
 - (void)dealloc {
+  [self.floatingGeometryObserver removeFromSuperview];
   [[NSNotificationCenter defaultCenter]
       removeObserver:self
                 name:AVAudioSessionSilenceSecondaryAudioHintNotification
@@ -46,6 +75,62 @@
 - (void)viewDidLoad {
   [super viewDidLoad];
   // Do any additional setup after loading the view.
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  UIView *container = self.view.superview;
+  if (!self.isSmallWindow) {
+    self.screenWidth = self.view.bounds.size.width;
+    self.screenHeight = self.view.bounds.size.height;
+    [self.floatingGeometryObserver removeFromSuperview];
+    self.floatingGeometryObserver = nil;
+    self.previousFloatingAvailableFrame = CGRectZero;
+    self.adaptiveFloatingVideoApplied = NO;
+    return;
+  }
+  if (!container) return;
+  if (self.floatingGeometryObserver.superview != container) {
+    [self.floatingGeometryObserver removeFromSuperview];
+    self.floatingGeometryObserver = [[NECallGeometryObserver alloc] initWithHostView:container];
+    __weak typeof(self) weakSelf = self;
+    self.floatingGeometryObserver.geometryDidChange = ^{ [weakSelf updateFloatingGeometry]; };
+  }
+  [self updateFloatingGeometry];
+}
+
+- (void)updateFloatingGeometry {
+  if (!self.isSmallWindow || !self.view.superview) return;
+  UIView *container = self.view.superview;
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:container];
+  CGRect available = NECallFloatingAvailableFrame(environment, self.floatMargin);
+  if (CGRectIsEmpty(available)) return;
+  CGRect frame = self.view.frame;
+  if (!CGRectEqualToRect(available, self.previousFloatingAvailableFrame)) {
+    frame = NECallRepositionFloatingFrame(frame, self.previousFloatingAvailableFrame, available);
+  }
+  if (self.callParam.callType == NECallTypeVideo) {
+    CGSize targetSize = frame.size;
+    if (environment.usesSideControls) {
+      targetSize = NECallFloatingVideoSize(environment, frame.size);
+      self.view.layer.cornerRadius = NECallFloatingVideoCornerRadius(environment);
+      self.adaptiveFloatingVideoApplied = YES;
+    } else if (self.adaptiveFloatingVideoApplied) {
+      targetSize = CGSizeMake(90, 160);
+      self.view.layer.cornerRadius = 0;
+      self.adaptiveFloatingVideoApplied = NO;
+    }
+    if (!CGSizeEqualToSize(frame.size, targetSize) && targetSize.width > 0 && targetSize.height > 0) {
+      if (CGRectGetMidX(frame) >= CGRectGetMidX(available)) {
+        frame.origin.x = CGRectGetMaxX(frame) - targetSize.width;
+      }
+      frame.size = targetSize;
+      frame = NECallClampFloatingFrame(frame, available);
+    }
+  }
+  frame = [NECallLayoutContext interactiveFrame:frame forView:container];
+  if (!CGRectEqualToRect(self.view.frame, frame)) self.view.frame = frame;
+  self.previousFloatingAvailableFrame = available;
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -147,15 +232,20 @@
   if (self.callParam.callType == NECallTypeVideo) {
     [[NECallEngine sharedInstance] setupRemoteView:self.recoveryView];
     self.audioSmallView.hidden = YES;
-    self.view.layer.cornerRadius = 0;
+    NECallLayoutEnvironment environment =
+        [NECallLayoutContext environmentForView:self.view.superview ?: self.view];
+    self.view.layer.cornerRadius = NECallFloatingVideoCornerRadius(environment);
+    self.adaptiveFloatingVideoApplied = environment.usesSideControls;
     if (self.isRemoteMute == YES) {
       self.coverView.hidden = NO;
     }
   } else {
     self.audioSmallView.hidden = NO;
     self.view.layer.cornerRadius = 6;
+    self.adaptiveFloatingVideoApplied = NO;
   }
   self.isSmallWindow = YES;
+  [self.view setNeedsLayout];
 }
 
 - (void)changeToNormal {
@@ -165,38 +255,47 @@
   self.isSmallWindow = NO;
   self.view.layer.cornerRadius = 0;
   self.coverView.hidden = YES;
+  [self.floatingGeometryObserver removeFromSuperview];
+  self.floatingGeometryObserver = nil;
+  self.previousFloatingAvailableFrame = CGRectZero;
+  self.adaptiveFloatingVideoApplied = NO;
+  [self.view setNeedsLayout];
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)gesture {
+  UIView *container = self.view.superview;
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:container];
+  CGRect available = NECallFloatingAvailableFrame(environment, self.floatMargin);
+  if (CGRectIsEmpty(available)) return;
   if (gesture.state == UIGestureRecognizerStateChanged) {
-    CGPoint translation = [gesture translationInView:self.view];
-    self.view.transform =
-        CGAffineTransformTranslate(self.view.transform, translation.x, translation.y);
-    [gesture setTranslation:CGPointZero inView:self.view];
+    CGPoint translation = [gesture translationInView:container];
+    CGRect frame = CGRectOffset(self.view.frame, translation.x, translation.y);
+    self.view.frame = [NECallLayoutContext interactiveFrame:NECallClampFloatingFrame(frame, available) forView:container];
+    [gesture setTranslation:CGPointZero inView:container];
   } else if (gesture.state == UIGestureRecognizerStateCancelled ||
              gesture.state == UIGestureRecognizerStateEnded ||
              gesture.state == UIGestureRecognizerStateFailed ||
              gesture.state == UIGestureRecognizerStateRecognized) {
     CGPoint point = CGPointZero;
     if (gesture.view.frame.origin.x + gesture.view.frame.size.width / 2.0 <
-        self.screenWidth / 2.0) {
-      point.x = self.floatMargin;
+        CGRectGetMidX(available)) {
+      point.x = CGRectGetMinX(available);
     } else {
-      point.x = self.screenWidth - self.floatMargin - gesture.view.frame.size.width;
+      point.x = CGRectGetMaxX(available) - gesture.view.frame.size.width;
     }
-    if (gesture.view.frame.origin.y - self.floatMargin <= 0) {
-      point.y = self.floatMargin;
+    if (gesture.view.frame.origin.y <= CGRectGetMinY(available)) {
+      point.y = CGRectGetMinY(available);
     } else if (gesture.view.frame.origin.y + gesture.view.frame.size.height + self.floatMargin >
-               self.screenHeight) {
-      point.y = self.screenHeight - gesture.view.frame.size.height - self.floatMargin;
+               CGRectGetMaxY(available)) {
+      point.y = CGRectGetMaxY(available) - gesture.view.frame.size.height;
     } else {
       point.y = gesture.view.frame.origin.y;
     }
     [UIView animateWithDuration:0.5
                      animations:^{
-                       gesture.view.frame =
-                           CGRectMake(point.x, point.y, gesture.view.frame.size.width,
-                                      gesture.view.frame.size.height);
+                       gesture.view.frame = [NECallLayoutContext interactiveFrame:
+                           NECallClampFloatingFrame(CGRectMake(point.x, point.y, gesture.view.frame.size.width,
+                                                               gesture.view.frame.size.height), available) forView:container];
                      }];
   }
 }
@@ -283,10 +382,10 @@
 
 - (UIView *)coverView {
   if (_coverView == nil) {
-    // 实现一个渐变颜色的UIView
-    _coverView = [[UIView alloc] init];
+    // 使用 CAGradientLayer 作为宿主图层，确保小窗尺寸变化时渐变遮罩始终铺满整个 bounds
+    _coverView = [[NECallFloatingGradientCoverView alloc] init];
     _coverView.translatesAutoresizingMaskIntoConstraints = NO;
-    CAGradientLayer *gradientLayer = [CAGradientLayer layer];
+    CAGradientLayer *gradientLayer = (CAGradientLayer *)_coverView.layer;
     gradientLayer.colors = @[
       (__bridge id)[NECallKitUtil colorWithHexString:@"#232529"].CGColor,
       (__bridge id)[NECallKitUtil colorWithHexString:@"#5E6471"].CGColor
@@ -294,8 +393,6 @@
     gradientLayer.locations = @[ @0.0, @1.0 ];
     gradientLayer.startPoint = CGPointMake(0, 0);
     gradientLayer.endPoint = CGPointMake(0, 1);
-    gradientLayer.frame = CGRectMake(0, 0, 90, 160);
-    [_coverView.layer addSublayer:gradientLayer];
     _coverView.hidden = YES;
     // 添加点击手势
     UITapGestureRecognizer *tap =

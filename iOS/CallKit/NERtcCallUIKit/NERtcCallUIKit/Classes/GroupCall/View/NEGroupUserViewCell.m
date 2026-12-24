@@ -5,6 +5,7 @@
 #import "NEGroupUserViewCell.h"
 #import <Masonry/Masonry.h>
 #import <SDWebImage/SDWebImage.h>
+#import "NERtcCallUIKit.h"
 
 @interface NEGroupUserViewCell ()
 
@@ -34,7 +35,11 @@
 }
 
 - (void)configureWithUser:(NEGroupUser *)user {
-  [self.userHeader sd_setImageWithURL:[NSURL URLWithString:user.avatar]];
+  UIImage *placeholder = [UIImage imageNamed:@"avator"
+                                    inBundle:[NSBundle bundleForClass:[NERtcCallUIKit class]]
+               compatibleWithTraitCollection:nil];
+  NSURL *avatarURL = user.avatar.length > 0 ? [NSURL URLWithString:user.avatar] : nil;
+  [self.userHeader sd_setImageWithURL:avatarURL placeholderImage:placeholder];
 }
 
 @end

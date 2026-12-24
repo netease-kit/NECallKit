@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #import "NECallUTSBackgroundPipAdapter.h"
+#import "NECallLayoutContext.h"
 #import "NECallStateManager.h"
 #import <NERtcCallKit/NECallEngine.h>
 #import <NEXKitBase/NEXKitBase.h>
@@ -52,10 +53,7 @@ static BOOL sSwitchingToAudio = NO;
   }
 
   UIWindow *defaultWindow = defaultSourceView.window;
-  BOOL defaultWindowIsSmall =
-      defaultWindow != nil &&
-      (CGRectGetWidth(defaultWindow.bounds) < CGRectGetWidth(UIScreen.mainScreen.bounds) * 0.8 ||
-       CGRectGetHeight(defaultWindow.bounds) < CGRectGetHeight(UIScreen.mainScreen.bounds) * 0.8);
+  BOOL defaultWindowIsSmall = defaultWindow != nil && ![NECallLayoutContext isSceneSizedWindow:defaultWindow];
   if (!defaultWindowIsSmall) {
     NEXKitBaseLogInfo(
         @"[UTSBackgroundPipAdapter] pip source view keep default:%@ defaultWindow:%@ "
@@ -78,8 +76,8 @@ static BOOL sSwitchingToAudio = NO;
         if (window == defaultWindow || window.hidden || window.rootViewController == nil) {
           continue;
         }
-        if (CGRectGetWidth(window.bounds) < CGRectGetWidth(UIScreen.mainScreen.bounds) * 0.8 ||
-            CGRectGetHeight(window.bounds) < CGRectGetHeight(UIScreen.mainScreen.bounds) * 0.8) {
+        if (![NECallLayoutContext isSceneSizedWindow:window] ||
+            (defaultWindow.windowScene && window.windowScene != defaultWindow.windowScene)) {
           continue;
         }
         mainWindow = window;
@@ -95,8 +93,8 @@ static BOOL sSwitchingToAudio = NO;
       if (window == defaultWindow || window.hidden || window.rootViewController == nil) {
         continue;
       }
-      if (CGRectGetWidth(window.bounds) < CGRectGetWidth(UIScreen.mainScreen.bounds) * 0.8 ||
-          CGRectGetHeight(window.bounds) < CGRectGetHeight(UIScreen.mainScreen.bounds) * 0.8) {
+      if (![NECallLayoutContext isSceneSizedWindow:window] ||
+          (defaultWindow.windowScene && window.windowScene != defaultWindow.windowScene)) {
         continue;
       }
       mainWindow = window;

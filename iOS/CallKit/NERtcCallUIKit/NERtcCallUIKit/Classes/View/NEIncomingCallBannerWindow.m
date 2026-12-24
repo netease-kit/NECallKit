@@ -8,6 +8,7 @@
 #import "NECallKitUtil.h"
 #import "NERtcCallUIKit.h"
 #import "NERingPlayerManager.h"
+#import "NECallLayoutContext.h"
 
 /// 横幅高度
 static const CGFloat kBannerWindowHeight = 92.0;
@@ -36,6 +37,7 @@ static NSString *NEIncomingBannerToastKeyForCallEndReason(NSInteger reasonCode) 
 @property(nonatomic, strong, nullable) UIWindow *bannerWindow;
 @property(nonatomic, weak, nullable) UIWindow *dismissingBannerWindow;
 @property(nonatomic, weak, nullable) UIWindow *cachedHostWindow;
+@property(nonatomic, strong) NECallGeometryObserver *geometryObserver;
 @property(nonatomic, strong, nullable) NEIncomingCallBannerView *bannerViewController;
 
 /// T040：缓存上次来电信息与回调，用于前台重显
@@ -72,6 +74,8 @@ static NSString *NEIncomingBannerToastKeyForCallEndReason(NSInteger reasonCode) 
     // 导致新窗口被误关闭、lastCallerInfo 被清空，横幅消失无法接听）。
     if (self.bannerWindow != nil) {
       [[NECallEngine sharedInstance] removeCallDelegate:self];
+      [self.geometryObserver removeFromSuperview];
+      self.geometryObserver = nil;
       self.bannerWindow.hidden = YES;
       self.bannerWindow = nil;
       self.bannerViewController = nil;
@@ -98,18 +102,23 @@ static NSString *NEIncomingBannerToastKeyForCallEndReason(NSInteger reasonCode) 
     window.rootViewController = bannerVC;
 
     // 设置初始位置（在屏幕上方，用于滑入动画）
-    CGFloat screenWidth = [UIScreen mainScreen].bounds.size.width;
-    CGFloat bannerWidth = screenWidth - kBannerWindowHorizontalMargin * 2;
-    CGRect finalFrame = CGRectMake(kBannerWindowHorizontalMargin,
-                                   kBannerWindowTopOffset,
-                                   bannerWidth,
-                                   kBannerWindowHeight);
+    CGRect finalFrame = [self currentBannerFrame];
     CGRect initialFrame = CGRectMake(finalFrame.origin.x,
                                      -kBannerWindowHeight,
                                      finalFrame.size.width,
                                      finalFrame.size.height);
     window.frame = initialFrame;
     window.hidden = NO;
+    if (self.cachedHostWindow) {
+      self.geometryObserver = [[NECallGeometryObserver alloc] initWithHostView:self.cachedHostWindow];
+      __weak typeof(self) geometryOwner = self;
+      self.geometryObserver.geometryDidChange = ^{
+        NEIncomingCallBannerWindow *owner = geometryOwner;
+        if (!owner.bannerWindow || owner.bannerWindow.hidden) return;
+        CGRect frame = [owner currentBannerFrame];
+        if (!CGRectEqualToRect(owner.bannerWindow.frame, frame)) owner.bannerWindow.frame = frame;
+      };
+    }
 
     // 滑入动画
     [UIView animateWithDuration:kBannerAnimationDuration
@@ -190,6 +199,8 @@ static NSString *NEIncomingBannerToastKeyForCallEndReason(NSInteger reasonCode) 
 }
 
 - (void)_dismissWindowOnly {
+  [self.geometryObserver removeFromSuperview];
+  self.geometryObserver = nil;
   // 注销 delegate，避免重复响应
   [[NECallEngine sharedInstance] removeCallDelegate:self];
   UIWindow *window = self.bannerWindow;
@@ -290,26 +301,31 @@ static NSString *NEIncomingBannerToastKeyForCallEndReason(NSInteger reasonCode) 
   return nil;
 }
 
+- (CGRect)currentBannerFrame {
+  UIWindow *host = self.cachedHostWindow;
+  if (!host) {
+    CGFloat screenWidth = self.bannerWindow.windowScene
+        ? self.bannerWindow.windowScene.coordinateSpace.bounds.size.width
+        : UIScreen.mainScreen.bounds.size.width;
+    return CGRectMake(kBannerWindowHorizontalMargin, kBannerWindowTopOffset,
+                      MAX(0, screenWidth - kBannerWindowHorizontalMargin * 2), kBannerWindowHeight);
+  }
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:host];
+  CGRect safe = environment.usesSideControls ? NECallSafeContentFrame(environment) : host.bounds;
+  CGFloat top = environment.usesSideControls ? CGRectGetMinY(safe) + 12 : kBannerWindowTopOffset;
+  CGRect frame = CGRectMake(CGRectGetMinX(safe) + kBannerWindowHorizontalMargin, top,
+                            MAX(0, safe.size.width - kBannerWindowHorizontalMargin * 2), kBannerWindowHeight);
+  // Duo 下安全区已避开四侧系统区域；全宽顶部横幅不再对临时隐私指示胶囊做下推避让，
+  // 避免上一通挂断后绿/橙点胶囊消失时横幅先偏低再上跳。
+  return frame;
+}
+
 - (UIWindow *)createBannerWindow {
-  UIWindow *window = nil;
-
-  if (@available(iOS 13.0, *)) {
-    for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes.allObjects) {
-      if ([scene isKindOfClass:[UIWindowScene class]]) {
-        UISceneActivationState state = scene.activationState;
-        if (state == UISceneActivationStateForegroundActive ||
-            state == UISceneActivationStateForegroundInactive) {
-          window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-          break;
-        }
-      }
-    }
-  }
-
-  if (window == nil) {
-    window = [[UIWindow alloc] init];
-  }
-
+  UIWindow *host = self.cachedHostWindow;
+  UIWindowScene *scene = [NECallLayoutContext preferredWindowSceneForWindow:host allowBackground:NO];
+  CGRect fallbackBounds = (host && !CGRectIsEmpty(host.bounds)) ? host.bounds : UIScreen.mainScreen.bounds;
+  UIWindow *window = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                           : [[UIWindow alloc] initWithFrame:fallbackBounds];
   window.windowLevel = UIWindowLevelStatusBar;
   window.backgroundColor = [UIColor clearColor];
   window.clipsToBounds = YES;
