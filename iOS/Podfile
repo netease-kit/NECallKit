@@ -1,18 +1,20 @@
 platform :ios, '15.0'
 
-source 'https://github.com/CocoaPods/Specs.git'
+# 云信 Pod 优先使用官方 Specs；公共依赖使用 CocoaPods CDN。
+source 'https://github.com/netease-im/Specs.git'
+source 'https://cdn.cocoapods.org/'
 target 'NLiteAVDemo' do
   use_frameworks!
 
   # 云信基础 SDK
-  pod 'NERtcSDK', '5.9.10'
+  pod 'NERtcSDK', '5.10.18'
   pod 'NIMSDK_LITE', '10.9.76'
 
   #呼叫组件API组件
-  pod 'NERtcCallKit', '4.8.8'
+  pod 'NERtcCallKit', '4.9.0'
 
   #呼叫组件UI组件
-  pod 'NERtcCallUIKit', '4.8.8'
+  pod 'NERtcCallUIKit', '4.9.0'
 
   #如果需要查看呼叫组件UI组件源码请注释远端引用，打开下面本地引用
   #pod 'NERtcCallUIKit', :path => 'CallKit/NERtcCallUIKit/NERtcCallUIKit.podspec'

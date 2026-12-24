@@ -69,3 +69,9 @@
 "single_to_group_invite_already_added"="Already added";
 "single_to_group_invite_already_in_call"="Already in the call";
 "single_to_group_switch_call_type_unsupported"="Switching call mode is not supported in multi-party calls";
+
+"call_more_actions" = "More";
+"call_minimize" = "Minimize";
+"call_switch_camera" = "Switch Camera";
+"call_virtual_background" = "Virtual Background";
+"duo_expanded_earpiece_unsupported" = "Earpiece is not supported when unfolded";

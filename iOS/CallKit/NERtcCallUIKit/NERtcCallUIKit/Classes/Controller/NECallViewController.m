@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #import "NECallViewController.h"
+#import "NECallAdaptiveControls.h"
 #import <NECommonKit/NECommonKit-Swift.h>
 #import <NECommonUIKit/UIView+YXToast.h>
 #import <NECoreKit/YXModel.h>
@@ -35,6 +36,8 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
 @interface NECallViewController () <NERtcLinkEngineDelegate, NECallEngineRtcDelegateEx>
 
 @property(nonatomic, strong) UIButton *switchCameraBtn;
+@property(nonatomic, strong) UIImage *originalSwitchCameraImage;
+@property(nonatomic, strong) UIImage *originalInviteButtonImage;
 
 @property(nonatomic, strong) NEVideoOperationView *operationView;
 
@@ -85,6 +88,12 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
 @property(nonatomic, assign) BOOL didSyncSingleToGroupInitialMediaState;
 @property(nonatomic, assign) BOOL didSyncSingleToGroupSpeakerState;
 @property(nonatomic, assign) BOOL incomingBannerAcceptConnecting;
+@property(nonatomic, strong) NSMapTable<UIView *, NECallViewPlacement *> *adaptivePlacements;
+@property(nonatomic, strong) NSMapTable<UIView *, NSNumber *> *adaptiveControlAlphas;
+@property(nonatomic, strong) UIFont *originalTimerFont;
+@property(nonatomic, strong) NSDictionary *originalTimerPresentation;
+@property(nonatomic, strong) NSDictionary *originalMinimizePresentation;
+@property(nonatomic, assign) BOOL hidSingleToGroupMediaButton;
 @property(nonatomic, assign) BOOL hasPendingSwitchCallTypeInvite;
 @property(nonatomic, assign) NECallType pendingSwitchCallType;
 @property(nonatomic, assign) NSInteger switchCallTypeInviteRevision;
@@ -104,6 +113,11 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
                                              retryCount:(NSInteger)retryCount
                                              completion:(dispatch_block_t)completion;
 
+@end
+
+@interface NESingleToGroupCoordinator (NECallAdaptiveInvite)
+- (nullable UIButton *)ne_inviteButton;
+- (void)ne_prepareInviteButtonForGroupControls;
 @end
 
 @implementation NECallViewController
@@ -134,6 +148,258 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
     [[NERtcEngine sharedEngine] enableVirtualBackground:NO backData:nil];
   }
   [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  [self syncSpeakerForExpandedDuo:[NECallLayoutContext isDuoUnfoldedForView:self.view]];
+  if (self.isSmallWindow) return;
+  for (UIViewController *child in self.childViewControllers) {
+    if ([child isKindOfClass:NECallUIStateController.class]) child.view.frame = self.view.bounds;
+  }
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self.view];
+  BOOL groupMode = [self isSingleToGroupModeActive];
+  [self updateSwitchCameraIconForDuo:environment.usesSideControls && !self.operationView.hidden &&
+      (groupMode || self.callParam.callType == NECallTypeVideo)];
+  [self updateInviteIconForDuo:environment.usesSideControls && !self.operationView.hidden];
+  if (groupMode) {
+    self.smallButton.hidden = YES;
+    self.smallButton.enabled = NO;
+    self.smallButton.userInteractionEnabled = NO;
+  }
+  if (self.hidSingleToGroupMediaButton &&
+      (!groupMode || !environment.usesSideControls || self.operationView.hidden)) {
+    self.operationView.mediaBtn.hidden = NO;
+    self.hidSingleToGroupMediaButton = NO;
+  }
+  if (!environment.usesSideControls || self.operationView.hidden) {
+    [self.operationView ne_restoreGroupControls];
+  }
+  [self updateAdaptiveMinimizeLayout:environment];
+  [self updateAdaptiveTimerLayout:environment];
+  if (groupMode && environment.usesSideControls && !self.operationView.hidden) {
+    [self restoreSupplementaryControlPresentation];
+    for (NECallViewPlacement *placement in self.adaptivePlacements.objectEnumerator) [placement restore];
+    [self.adaptivePlacements removeAllObjects];
+    [_singleToGroupCoordinator ne_prepareInviteButtonForGroupControls];
+    UIButton *inviteButton = [_singleToGroupCoordinator ne_inviteButton];
+    UIButton *directInvite = (inviteButton && !inviteButton.hidden) ? inviteButton : nil;
+    [self.operationView ne_setSupplementaryMenuItems:@[] durationLabel:nil];
+    [self.operationView ne_setGroupControlsWithCameraButton:self.switchCameraBtn
+                                              inviteButton:directInvite];
+    // 单转多不支持音视频切换，Duo 侧栏隐藏置灰 mediaBtn，与纯群呼 5 功能+挂断保持一致。
+    if (!self.operationView.mediaBtn.hidden) {
+      self.operationView.mediaBtn.hidden = YES;
+      self.hidSingleToGroupMediaButton = YES;
+    }
+    [self.operationView ne_updateLayoutWithEnvironment:environment legacyScale:self.factor];
+    return;
+  }
+  if (!environment.usesSideControls) [self.operationView ne_updateLayoutWithEnvironment:environment legacyScale:self.factor];
+  if (!environment.usesSideControls) {
+    for (NECallViewPlacement *placement in self.adaptivePlacements.objectEnumerator) [placement restore];
+    [self.adaptivePlacements removeAllObjects];
+    [self.mediaSwitchBtn ne_setIconOnlyPresentation:NO];
+    [self restoreSupplementaryControlPresentation];
+    [_singleToGroupCoordinator updateInviteEntryLayoutForMultiMode:[self isSingleToGroupModeActive]];
+    return;
+  }
+  CGRect safe = NECallOverlayFrame(environment);
+  if (CGRectIsEmpty(safe)) return;
+  UIButton *inviteButton = [_singleToGroupCoordinator ne_inviteButton];
+  NSMutableArray<UIView *> *topControls = [NSMutableArray array];
+  if (self.mediaSwitchBtn) [topControls addObject:self.mediaSwitchBtn];
+  if (!self.operationView.hidden) {
+    // Duo 的接通功能栏复用真实主操作按钮；邀请作为更多浮层中的业务入口。
+    [self restoreSupplementaryControlPresentation];
+    [_singleToGroupCoordinator ne_prepareInviteButtonForGroupControls];
+    BOOL showInviteInBar =
+        (self.callParam.callType == NECallTypeAudio && inviteButton && !inviteButton.hidden);
+    NSMutableArray<NECallActionMenuItem *> *items = [NSMutableArray array];
+    if (inviteButton && !inviteButton.hidden && !showInviteInBar) {
+      [items addObject:[[NECallActionMenuItem alloc] initWithButton:inviteButton
+                                                              title:@"Invite"]];
+      [self hideSupplementaryControl:inviteButton];
+    }
+    [self.operationView ne_setGroupControlsWithCameraButton:
+        self.callParam.callType == NECallTypeVideo ? self.switchCameraBtn : nil
+                                             inviteButton:showInviteInBar ? inviteButton : nil];
+    for (UIView *control in topControls) {
+      if (control.superview != self.view || control.hidden) continue;
+      UIButton *button = [control isKindOfClass:NECustomButton.class] ? ((NECustomButton *)control).maskBtn : (UIButton *)control;
+      NSString *key = control == self.smallButton ? @"call_minimize" :
+          self.callParam.callType == NECallTypeVideo ? @"switch_to_audio" : @"switch_to_video";
+      NSString *title = [self.bundle localizedStringForKey:key value:key table:nil];
+      [items addObject:[[NECallActionMenuItem alloc] initWithButton:button title:title]];
+      [self hideSupplementaryControl:control];
+    }
+    [self.operationView ne_setSupplementaryMenuItems:items durationLabel:nil];
+  } else {
+    [self restoreSupplementaryControlPresentation];
+    // 呼出／待接听页开启“呼叫前音视频切换”时，保持与普通 iPhone 一致的居中图标+文案按钮，
+    // 定位在底部主操作按钮正上方，避免依赖已移动的 operationView 约束。
+    if (self.mediaSwitchBtn.superview == self.view && !self.mediaSwitchBtn.hidden) {
+      [self.mediaSwitchBtn ne_setIconOnlyPresentation:NO];
+      CGSize switchSize = CGSizeMake(75, 103);
+      CGFloat bottomActionTop = CGRectGetMaxY(self.view.bounds) - 80.0 * self.factor - 103.0;
+      CGFloat desiredGap = CGRectGetHeight(safe) >= 750.0 ? 77.0 : 44.0;
+      CGFloat headerBottom = CGRectGetMinY(safe) + 90.0;
+      CGFloat switchY = MAX(headerBottom, bottomActionTop - desiredGap - switchSize.height);
+      CGRect switchFrame = CGRectMake(CGRectGetMidX(safe) - switchSize.width / 2.0,
+                                      switchY,
+                                      switchSize.width,
+                                      switchSize.height);
+      [self placeAdaptiveView:self.mediaSwitchBtn frame:switchFrame];
+    }
+  }
+  [self.operationView ne_updateLayoutWithEnvironment:environment legacyScale:self.factor];
+  if (self.operationView.hidden) {
+    [_singleToGroupCoordinator updateInviteEntryLayoutForMultiMode:[self isSingleToGroupModeActive]];
+  } else {
+    [self.mediaSwitchBtn ne_setIconOnlyPresentation:YES];
+  }
+  BOOL portraitBottom = NECallUsesPortraitBottomControls(environment);
+  if (_bannerView && _bannerView.superview == self.view) {
+    CGFloat headerBottom = CGRectGetMinY(safe) + 76;
+    if (self.smallButton.superview == self.view && !self.smallButton.hidden &&
+        !CGRectIsEmpty(self.smallButton.frame)) {
+      headerBottom = MAX(headerBottom, CGRectGetMaxY(self.smallButton.frame));
+    }
+    if (self.timerLabel.superview == self.view && !self.timerLabel.hidden &&
+        !CGRectIsEmpty(self.timerLabel.frame)) {
+      headerBottom = MAX(headerBottom, CGRectGetMaxY(self.timerLabel.frame));
+    }
+    CGFloat bannerY = headerBottom + 12;
+    CGFloat bannerLeft = CGRectGetMinX(safe) + 20;
+    CGFloat bannerRight = CGRectGetMaxX(safe) - 20;
+    if (!portraitBottom && self.operationView && !self.operationView.hidden &&
+        !CGRectIsEmpty(self.operationView.frame)) {
+      CGRect opFrame = self.operationView.frame;
+      if (bannerY < CGRectGetMaxY(opFrame) && bannerY + 40 > CGRectGetMinY(opFrame)) {
+        bannerRight = MIN(bannerRight, CGRectGetMinX(opFrame) - 12);
+      }
+    }
+    CGRect bannerRow = CGRectMake(bannerLeft, bannerY, MAX(0, bannerRight - bannerLeft), 40);
+    [self placeAdaptiveView:_bannerView frame:bannerRow availableFrame:bannerRow];
+  }
+  [self placeAdaptiveView:self.aiSubtitleView
+                    frame:CGRectMake(CGRectGetMinX(safe) + 20, CGRectGetMinY(safe) + 110,
+                                     MAX(0, safe.size.width - (portraitBottom ? 40 : 132)),
+                                     MAX(0, safe.size.height - (portraitBottom ? 210 : 130)))];
+}
+
+- (void)updateAdaptiveMinimizeLayout:(NECallLayoutEnvironment)environment {
+  UIButton *button = self.smallButton;
+  BOOL showAtHeader = environment.usesSideControls && self.operationView && !self.operationView.hidden &&
+      button.superview == self.view && !button.hidden;
+  if (!showAtHeader) {
+    if (!self.originalMinimizePresentation) return;
+    id background = self.originalMinimizePresentation[@"background"];
+    button.backgroundColor = background == NSNull.null ? nil : background;
+    button.layer.cornerRadius = [self.originalMinimizePresentation[@"radius"] doubleValue];
+    id image = self.originalMinimizePresentation[@"image"];
+    [button setImage:image == NSNull.null ? nil : image forState:UIControlStateNormal];
+    id label = self.originalMinimizePresentation[@"label"];
+    button.accessibilityLabel = label == NSNull.null ? nil : label;
+    [[self.adaptivePlacements objectForKey:button] restore];
+    [self.adaptivePlacements removeObjectForKey:button];
+    self.originalMinimizePresentation = nil;
+    return;
+  }
+  CGRect overlay = NECallOverlayFrame(environment);
+  if (CGRectIsEmpty(overlay)) return;
+  if (!self.originalMinimizePresentation) {
+    self.originalMinimizePresentation = @{@"background": button.backgroundColor ?: NSNull.null,
+        @"radius": @(button.layer.cornerRadius), @"label": button.accessibilityLabel ?: NSNull.null,
+        @"image": [button imageForState:UIControlStateNormal] ?: NSNull.null};
+  }
+  [self placeAdaptiveView:button frame:CGRectMake(CGRectGetMinX(overlay) + 24,
+                                                 CGRectGetMinY(overlay) + 20, 56, 56)];
+  // 图标资源本身包含 48pt 的深色圆形底，按钮只保留 56pt 的点击区域，避免叠加第二层背景。
+  button.backgroundColor = UIColor.clearColor;
+  button.layer.cornerRadius = 0;
+  [button setImage:[UIImage imageNamed:@"duo_minimize_button" inBundle:self.bundle
+                   compatibleWithTraitCollection:nil] forState:UIControlStateNormal];
+  button.accessibilityLabel = [self.bundle localizedStringForKey:@"call_minimize" value:@"Minimize" table:nil];
+}
+
+- (void)updateAdaptiveTimerLayout:(NECallLayoutEnvironment)environment {
+  BOOL groupMode = [self isSingleToGroupModeActive];
+  if (groupMode || !environment.usesSideControls || !self.operationView ||
+      self.operationView.hidden || self.timerLabel.hidden) {
+    NECallViewPlacement *placement = [self.adaptivePlacements objectForKey:self.timerLabel];
+    if (placement) {
+      [placement restore];
+      [self.adaptivePlacements removeObjectForKey:self.timerLabel];
+    }
+    if (self.originalTimerPresentation) {
+      if (self.originalTimerFont) self.timerLabel.font = self.originalTimerFont;
+      self.originalTimerFont = nil;
+      id background = self.originalTimerPresentation[@"background"];
+      self.timerLabel.backgroundColor = background == NSNull.null ? nil : background;
+      self.timerLabel.layer.cornerRadius = [self.originalTimerPresentation[@"radius"] doubleValue];
+      self.timerLabel.layer.masksToBounds = [self.originalTimerPresentation[@"masksToBounds"] boolValue];
+      self.originalTimerPresentation = nil;
+    }
+    return;
+  }
+  if (self.timerLabel.superview != self.view) return;
+  CGRect overlay = NECallOverlayFrame(environment);
+  if (CGRectIsEmpty(overlay)) return;
+  if (![self.adaptivePlacements objectForKey:self.timerLabel]) {
+    self.originalTimerPresentation = @{
+        @"background": self.timerLabel.backgroundColor ?: NSNull.null,
+        @"radius": @(self.timerLabel.layer.cornerRadius),
+        @"masksToBounds": @(self.timerLabel.layer.masksToBounds)
+    };
+    self.originalTimerFont = self.timerLabel.font;
+    self.timerLabel.font = [UIFont boldSystemFontOfSize:16];
+    self.timerLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+    self.timerLabel.layer.cornerRadius = 24;
+    self.timerLabel.layer.masksToBounds = YES;
+  }
+  // Duo 视觉稿：计时胶囊位于左上角小窗按钮右侧，并与按钮的 48pt 视觉图标垂直居中。
+  CGFloat timerHeight = 48;
+  CGFloat timerWidth = MAX(67, [self.timerLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, 48)].width + 16);
+  CGRect buttonFrame = self.smallButton.frame;
+  BOOL hasHeaderButton = self.smallButton.superview == self.view && !self.smallButton.hidden &&
+      !CGRectIsEmpty(buttonFrame);
+  CGFloat timerX = hasHeaderButton ? CGRectGetMaxX(buttonFrame) + 8 : CGRectGetMinX(overlay) + 24;
+  CGFloat timerY = hasHeaderButton ? CGRectGetMidY(buttonFrame) - timerHeight / 2 : CGRectGetMinY(overlay) + 24;
+  [self placeAdaptiveView:self.timerLabel
+                    frame:CGRectMake(timerX,
+                                     timerY,
+                                     timerWidth, timerHeight)];
+}
+
+- (void)hideSupplementaryControl:(UIView *)view {
+  if (!view || view.superview != self.view) return;
+  if (!self.adaptiveControlAlphas) self.adaptiveControlAlphas = [NSMapTable weakToStrongObjectsMapTable];
+  if (![self.adaptiveControlAlphas objectForKey:view]) [self.adaptiveControlAlphas setObject:@(view.alpha) forKey:view];
+  view.alpha = 0;
+}
+
+- (void)restoreSupplementaryControlPresentation {
+  for (UIView *view in self.adaptiveControlAlphas.keyEnumerator) view.alpha = [[self.adaptiveControlAlphas objectForKey:view] doubleValue];
+  [self.adaptiveControlAlphas removeAllObjects];
+}
+
+- (void)placeAdaptiveView:(UIView *)view frame:(CGRect)frame {
+  [self placeAdaptiveView:view frame:frame availableFrame:CGRectNull];
+}
+
+- (void)placeAdaptiveView:(UIView *)view frame:(CGRect)frame availableFrame:(CGRect)availableFrame {
+  if (view.superview != self.view) return;
+  frame = [NECallLayoutContext interactiveFrame:frame
+                                        forView:self.view
+                                 availableFrame:availableFrame];
+  if (!self.adaptivePlacements) self.adaptivePlacements = [NSMapTable weakToStrongObjectsMapTable];
+  NECallViewPlacement *placement = [self.adaptivePlacements objectForKey:view];
+  if (!placement) {
+    placement = [[NECallViewPlacement alloc] initWithView:view];
+    [self.adaptivePlacements setObject:placement forKey:view];
+  }
+  [placement applyFrame:frame];
 }
 
 #pragma mark - SDK
@@ -202,7 +468,8 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
     // 3. onCallConnected 未在此 VC 上触发，音频路由未配置，需在此补齐
     [self startTimer];
     [self setUrl:self.callParam.remoteAvatar withPlaceholder:@"avator"];
-    if (self.callParam.callType == NECallTypeAudio) {
+    if (self.callParam.callType == NECallTypeAudio &&
+        ![NECallLayoutContext isDuoUnfoldedForView:self.view]) {
       [[NERtcEngine sharedEngine] setLoudspeakerMode:NO];
       self.isReceiver = YES;
       self.operationView.speakerBtn.selected = YES;  // selected=YES 对应听筒图标
@@ -342,7 +609,7 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
   [NSLayoutConstraint activateConstraints:@[
     [self.operationView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
     [self.operationView.heightAnchor constraintEqualToConstant:60],
-    [self.operationView.widthAnchor constraintEqualToConstant:self.view.frame.size.width * 0.8],
+    [self.operationView.widthAnchor constraintEqualToAnchor:self.view.widthAnchor multiplier:0.8],
     [self.operationView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor
                                                     constant:-50.0 * self.factor]
   ]];
@@ -595,14 +862,15 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
 - (void)hideVideoView {
   [[NECallEngine sharedInstance] setupLocalView:nil];
   [[NECallEngine sharedInstance] setupRemoteView:nil];
-  self.operationView.speakerBtn.selected = YES;
+  BOOL expandedDuo = [NECallLayoutContext isDuoUnfoldedForView:self.view];
+  self.operationView.speakerBtn.selected = !expandedDuo;
   self.operationView.microPhone.selected = NO;
   // calling状态时候，只需要记flag，等connected 的时候 设置给 RTC
   if (self.status != NERtcCallStatusCalling) {
-    [[NERtcEngine sharedEngine] setLoudspeakerMode:NO];
+    [[NERtcEngine sharedEngine] setLoudspeakerMode:expandedDuo];
   }
-  self.isReceiver = YES;
-  self.audioCallingController.speakerBtn.imageView.highlighted = NO;
+  self.isReceiver = !expandedDuo;
+  self.audioCallingController.speakerBtn.imageView.highlighted = expandedDuo;
   [[NERtcEngine sharedEngine] muteLocalAudio:NO];
   if (self.callParam.enableVirtualBackground == YES && self.isClickVirtual == YES) {
     [[NERtcEngine sharedEngine] enableVirtualBackground:NO backData:nil];
@@ -807,6 +1075,11 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
 }
 
 - (void)speakerBtnClick:(UIButton *)button {
+  if ([NECallLayoutContext isDuoUnfoldedForView:self.view]) {
+    [self syncSpeakerForExpandedDuo:YES];
+    [self.view ne_makeToast:[NECallKitUtil localizableWithKey:@"duo_expanded_earpiece_unsupported"]];
+    return;
+  }
   NSLog(@"speaker btn click : %d", self.audioCallingController.speakerBtn.imageView.highlighted);
   self.audioCallingController.speakerBtn.imageView.highlighted =
       !self.audioCallingController.speakerBtn.imageView.highlighted;
@@ -896,10 +1169,36 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
           }];
 }
 
+- (void)syncSpeakerForExpandedDuo:(BOOL)expanded {
+  if (!expanded) return;
+  BOOL speakerOff = _operationView != nil && _operationView.speakerBtn.selected;
+  BOOL callingSpeakerOff = self.status == NERtcCallStatusCalling &&
+      _audioCallingController != nil && !_audioCallingController.speakerBtn.imageView.highlighted;
+  if (!self.isReceiver && !speakerOff && !callingSpeakerOff) return;
+  if (self.status == NERtcCallStatusCalling) {
+    [self setAudioOutputToSpeaker];
+  } else {
+    [[NERtcEngine sharedEngine] setLoudspeakerMode:YES];
+    self.isReceiver = NO;
+  }
+  if (_operationView != nil) {
+    _operationView.speakerBtn.selected = NO;
+  }
+  if (_audioCallingController != nil) {
+    _audioCallingController.speakerBtn.imageView.highlighted = YES;
+  }
+}
+
 - (void)operationSpeakerClick:(UIButton *)btn {
+  if ([NECallLayoutContext isDuoUnfoldedForView:self.view]) {
+    [self syncSpeakerForExpandedDuo:YES];
+    [self.view ne_makeToast:[NECallKitUtil localizableWithKey:@"duo_expanded_earpiece_unsupported"]];
+    return;
+  }
   int ret = [NERtcEngine.sharedEngine setLoudspeakerMode:btn.selected];
   if (ret == 0) {
     btn.selected = !btn.selected;
+    self.isReceiver = btn.selected;
   } else {
     [self.view ne_makeToast:[NECallKitUtil localizableWithKey:@"operation_failed"]];
   }
@@ -1113,11 +1412,16 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
   if (![self isSingleToGroupModeActive] || self.status != NERtcCallStatusInCall) {
     return;
   }
+  [self.operationView ne_restoreGroupControls];
   self.timerLabel.hidden = YES;
   self.smallButton.hidden = YES;
   self.smallButton.enabled = NO;
   self.smallButton.userInteractionEnabled = NO;
   self.switchCameraBtn.hidden = NO;
+  // A constraint may connect two adapted controls. Return the whole group before
+  // the call mode replaces any of those relationships.
+  for (NECallViewPlacement *placement in self.adaptivePlacements.objectEnumerator) [placement restore];
+  [self.adaptivePlacements removeAllObjects];
   self.switchCameraTopConstraint.constant = 56;
   if (self.switchCameraLeftToSmallConstraint != nil) {
     self.switchCameraLeftToSmallConstraint.active = NO;
@@ -1127,6 +1431,7 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
     self.switchCameraLeftToViewConstraint.constant = 12;
   }
   [self.singleToGroupCoordinator updateInviteEntryLayoutForMultiMode:YES];
+  [self.view setNeedsLayout];
 }
 
 - (void)prepareForSingleToGroupFullScreenIfNeeded {
@@ -1197,6 +1502,7 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
 }
 
 - (void)onCallConnected:(NECallInfo *)info {
+  [self syncSpeakerForExpandedDuo:[NECallLayoutContext isDuoUnfoldedForView:self.view]];
   if (self.callParam.isCaller == YES) {
     [self setCurrentAudioOutputToRTC];
   }
@@ -1616,6 +1922,7 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
   NSString *timeString = [self timeFormatted:self.timerCount];
   if (![self isSingleToGroupModeActive]) {
     self.timerLabel.text = timeString;
+    [self.view setNeedsLayout];
   }
   self.audioSmallViewTimerLabel.text = timeString;
   self.timer = [NSTimer scheduledTimerWithTimeInterval:1
@@ -1651,6 +1958,7 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
   NSString *timeString = [self timeFormatted:self.timerCount];
   if (![self isSingleToGroupModeActive]) {
     self.timerLabel.text = timeString;
+    [self.view setNeedsLayout];
   }
   self.audioSmallViewTimerLabel.text = timeString;
 }
@@ -1678,6 +1986,8 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
 
 - (void)showBannerView {
   self.bannerView.hidden = NO;
+  [self.view bringSubviewToFront:self.bannerView];
+  [self.view setNeedsLayout];
 }
 
 - (void)changeToSmall {
@@ -1794,6 +2104,31 @@ NSString *const kCallKitShowNoti = @"kCallKitShowNoti";
     _switchCameraBtn.hidden = YES;
   }
   return _switchCameraBtn;
+}
+
+- (void)updateSwitchCameraIconForDuo:(BOOL)duo {
+  if (!_switchCameraBtn) return;
+  if (!self.originalSwitchCameraImage) {
+    self.originalSwitchCameraImage = [_switchCameraBtn imageForState:UIControlStateNormal];
+  }
+  UIImage *image = duo ? [UIImage imageNamed:@"duo_switch_camera"
+                                      inBundle:self.bundle
+                 compatibleWithTraitCollection:nil]
+                       : self.originalSwitchCameraImage;
+  if (image) [_switchCameraBtn setImage:image forState:UIControlStateNormal];
+}
+
+- (void)updateInviteIconForDuo:(BOOL)duo {
+  UIButton *inviteButton = [_singleToGroupCoordinator ne_inviteButton];
+  if (!inviteButton) return;
+  if (!self.originalInviteButtonImage) {
+    self.originalInviteButtonImage = [inviteButton imageForState:UIControlStateNormal];
+  }
+  UIImage *image = duo ? [UIImage imageNamed:@"duo_invite_button"
+                                      inBundle:self.bundle
+                 compatibleWithTraitCollection:nil]
+                       : self.originalInviteButtonImage;
+  if (image) [inviteButton setImage:image forState:UIControlStateNormal];
 }
 
 - (NEVideoOperationView *)operationView {

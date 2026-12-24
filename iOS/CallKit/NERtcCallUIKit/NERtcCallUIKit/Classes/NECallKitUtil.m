@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #import "NECallKitUtil.h"
+#import "NECallLayoutContext.h"
 #import <AVFoundation/AVFoundation.h>
 #import <NECommonUIKit/UIView+YXToast.h>
 #import <NERtcCallKit/NERtcCallKit.h>
@@ -606,12 +607,6 @@ static NECallUILanguage _language = NECallUILanguageAuto;
   if (!window || window == excludedWindow || window.hidden || window.alpha <= 0) {
     return NO;
   }
-  CGSize screenSize = UIScreen.mainScreen.bounds.size;
-  CGFloat screenWidth = MIN(screenSize.width, screenSize.height);
-  CGFloat screenHeight = MAX(screenSize.width, screenSize.height);
-  CGSize windowSize = window.bounds.size;
-  CGFloat windowWidth = MIN(windowSize.width, windowSize.height);
-  CGFloat windowHeight = MAX(windowSize.width, windowSize.height);
-  return windowWidth >= screenWidth * 0.8 && windowHeight >= screenHeight * 0.8;
+  return [NECallLayoutContext isSceneSizedWindow:window];
 }
 @end

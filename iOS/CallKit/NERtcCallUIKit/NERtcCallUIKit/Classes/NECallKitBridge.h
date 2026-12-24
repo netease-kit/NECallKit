@@ -10,6 +10,8 @@
 #import <NERtcSDK/NERtcSDK.h>
 #import <UIKit/UIKit.h>
 
+#import "NECallRenderConfig.h"
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// 回调 Block 定义
@@ -45,6 +47,12 @@ typedef void (^NECallKitLiveCommunicationKitIncomingStateBlock)(BOOL isIncoming)
 
 /// 单例
 + (instancetype)instance;
+
+/// 切换主被叫画面（大/小窗互换）
+- (void)switchView;
+
+/// UTS iOS 内部入口：设置 Native CallKitUI 渲染配置。传 nil 清除配置，回到默认行为。
+- (void)setRenderConfig:(nullable NECallRenderConfig *)config;
 
 /// 初始化
 /// @param appKey 云信后台注册的appKey

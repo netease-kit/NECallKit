@@ -31,6 +31,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// 音频通话视图（当 callType 为 NECallTypeAudio 时有效）
 @property(nonatomic, strong, readonly, nullable) NECallLayoutAudioView *audioView;
 
+/// 切换主被叫画面（大/小窗互换）
+- (void)switchView;
+
+/// 当前展示中的布局实例（弱引用），供桥接层调用
++ (nullable instancetype)currentLayout;
+
 @end
 
 NS_ASSUME_NONNULL_END

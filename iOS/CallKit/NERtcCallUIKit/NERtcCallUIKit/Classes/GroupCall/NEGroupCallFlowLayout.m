@@ -3,7 +3,14 @@
 // found in the LICENSE file.
 
 #import "NEGroupCallFlowLayout.h"
+#import "NECallLayoutContext.h"
 #import <NEXKitBase/NEXKitBase.h>
+
+@interface NEGroupCallFlowLayout ()
+@property(nonatomic) BOOL ne_usesGroupLayout;
+@property(nonatomic) CGRect ne_groupContentRect;
+@property(nonatomic) CGFloat ne_groupDisplayScale;
+@end
 
 @implementation NEGroupCallFlowLayout {
   NSMutableArray<NSIndexPath *> *_deletingIndexPaths;
@@ -28,6 +35,20 @@
 
 #pragma mark - Layout Calculation (完全仿造 Swift 版本)
 
+- (void)ne_updateGroupLayoutEnvironment:(NECallLayoutEnvironment)environment {
+  CGRect content = (CGRect){CGPointZero,self.collectionView.bounds.size};
+  if (environment.usesSideControls) {
+    content = [NECallLayoutContext groupVideoContentFrameForView:self.collectionView];
+  }
+  CGFloat scale = self.collectionView.window.screen.scale ?: UIScreen.mainScreen.scale;
+  if (self.ne_usesGroupLayout == environment.usesSideControls &&
+      CGRectEqualToRect(self.ne_groupContentRect,content) && self.ne_groupDisplayScale == scale) return;
+  self.ne_usesGroupLayout = environment.usesSideControls;
+  self.ne_groupContentRect = content;
+  self.ne_groupDisplayScale = scale;
+  [self invalidateLayout];
+}
+
 - (void)prepareLayout {
   [super prepareLayout];
 
@@ -42,6 +63,19 @@
                               self.collectionView.bounds.size.height);
 
   NSInteger count = [self.collectionView numberOfItemsInSection:0];
+  if (self.ne_usesGroupLayout) {
+    NSArray<NSValue *> *frames = NECallGroupVideoFrames(self.ne_groupContentRect,count,self.largeViewIndex,
+        self.ne_groupContentRect.size.width > self.ne_groupContentRect.size.height,self.ne_groupDisplayScale);
+    for (NSUInteger index = 0; index < frames.count; index++) {
+      CGRect frame;
+      [frames[index] getValue:&frame size:sizeof(frame)];
+      UICollectionViewLayoutAttributes *attributes = [UICollectionViewLayoutAttributes
+          layoutAttributesForCellWithIndexPath:[NSIndexPath indexPathForItem:index inSection:0]];
+      attributes.frame = frame;
+      [_cachedAttributes addObject:attributes];
+    }
+    return;
+  }
   NSInteger currentIndex = 0;
   NEGroupCallLayoutMode segment = [self getSegmentForCount:count currentIndex:currentIndex];
   CGFloat cvWidth = self.collectionView.bounds.size.width;
@@ -229,6 +263,12 @@
 
 - (NSArray<UICollectionViewLayoutAttributes *> *)layoutAttributesForElementsInRect:(CGRect)rect {
   NSMutableArray *attributesArray = [NSMutableArray array];
+  if (self.ne_usesGroupLayout) {
+    for (UICollectionViewLayoutAttributes *attributes in _cachedAttributes) {
+      if (CGRectIntersectsRect(attributes.frame,rect)) [attributesArray addObject:attributes];
+    }
+    return attributesArray;
+  }
 
   // Find any cell that sits within the query rect.
   if (_cachedAttributes.count == 0) return attributesArray;

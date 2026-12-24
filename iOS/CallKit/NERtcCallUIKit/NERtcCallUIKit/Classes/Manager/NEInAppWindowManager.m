@@ -12,6 +12,7 @@
 #import "NECallKitUtil.h"
 #import "NECallStateManager.h"
 #import "NERtcCallUIKit.h"
+#import "NECallLayoutContext.h"
 
 static NSString *const kInAppWindowManagerTag = @"InAppWindowManager";
 static NSString *const kEventTapFloatWindow = @"EVENT_TAP_FLOATWINDOW";
@@ -36,6 +37,9 @@ static NSString *const kEventTapFloatWindow = @"EVENT_TAP_FLOATWINDOW";
 
 /// 应用内小窗窗口
 @property(nonatomic, strong, nullable) UIWindow *inAppSmallWindow;
+@property(nonatomic, weak) UIWindow *hostWindow;
+@property(nonatomic, strong) NECallGeometryObserver *geometryObserver;
+@property(nonatomic, assign) CGRect previousAvailableFrame;
 
 /// 视频小窗的恢复视图（用于显示远程视频）
 @property(nonatomic, strong, nullable) UIView *recoveryView;
@@ -108,6 +112,10 @@ static NSString *const kEventTapFloatWindow = @"EVENT_TAP_FLOATWINDOW";
 
 #pragma mark - Public Methods
 
+- (BOOL)ne_hasVisibleWindow {
+  return self.inAppSmallWindow != nil && !self.inAppSmallWindow.hidden;
+}
+
 - (void)showInAppSmallWindow {
   // 从 NECallStateManager 获取通话类型
   NECallStateManager *stateManager = [NECallStateManager sharedInstance];
@@ -124,15 +132,12 @@ static NSString *const kEventTapFloatWindow = @"EVENT_TAP_FLOATWINDOW";
   }
 
   // 创建小窗窗口
-  UIWindow *smallWindow = [[UIWindow alloc] init];
-  if (@available(iOS 13.0, *)) {
-    for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes.allObjects) {
-      if (scene.activationState == UISceneActivationStateForegroundActive) {
-        smallWindow = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-        break;
-      }
-    }
-  }
+  UIWindow *hostWindow = [NECallLayoutContext hostWindowForView:nil];
+  if (!hostWindow) return;
+  self.hostWindow = hostWindow;
+  UIWindow *smallWindow = hostWindow.windowScene
+      ? [[UIWindow alloc] initWithWindowScene:hostWindow.windowScene]
+      : [[UIWindow alloc] initWithFrame:hostWindow.bounds];
   smallWindow.windowLevel = UIWindowLevelAlert - 1;
   smallWindow.backgroundColor = [UIColor clearColor];
   smallWindow.hidden = NO;
@@ -145,14 +150,15 @@ static NSString *const kEventTapFloatWindow = @"EVENT_TAP_FLOATWINDOW";
 
   // 计算小窗大小和位置
   CGSize windowSize = (callType == NECallTypeVideo) ? self.smallVideoSize : self.smallAudioSize;
-  UIScreen *screen = UIScreen.mainScreen;
-  CGFloat screenWidth = screen.bounds.size.width;
-  CGFloat screenHeight = screen.bounds.size.height;
-  CGFloat margin = 10.0;
-  CGFloat x = screenWidth - windowSize.width - margin;
-  CGFloat y = 54.0;  // 状态栏高度 + 一些间距
-
-  smallWindow.frame = CGRectMake(x, y, windowSize.width, windowSize.height);
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:hostWindow];
+  CGRect available = NECallFloatingAvailableFrame(environment, 10);
+  smallWindow.frame = [NECallLayoutContext interactiveFrame:
+      NECallClampFloatingFrame(CGRectMake(CGRectGetMaxX(available) - windowSize.width, CGRectGetMinY(available),
+                                         windowSize.width, windowSize.height), available) forView:hostWindow];
+  self.previousAvailableFrame = available;
+  self.geometryObserver = [[NECallGeometryObserver alloc] initWithHostView:hostWindow];
+  __weak typeof(self) weakSelf = self;
+  self.geometryObserver.geometryDidChange = ^{ [weakSelf updateWindowGeometry]; };
 
   // 根据通话类型创建内容视图
   UIView *contentView = nil;
@@ -242,6 +248,11 @@ static NSString *const kEventTapFloatWindow = @"EVENT_TAP_FLOATWINDOW";
     self.inAppSmallWindow.rootViewController = nil;
     self.inAppSmallWindow = nil;
   }
+
+  [self.geometryObserver removeFromSuperview];
+  self.geometryObserver = nil;
+  self.hostWindow = nil;
+  self.previousAvailableFrame = CGRectZero;
 
   // 清理视图引用
   self.recoveryView = nil;
@@ -393,74 +404,41 @@ static NSString *const kEventTapFloatWindow = @"EVENT_TAP_FLOATWINDOW";
   return coverView;
 }
 
+- (void)updateWindowGeometry {
+  if (!self.inAppSmallWindow || !self.hostWindow) return;
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self.hostWindow];
+  CGRect available = NECallFloatingAvailableFrame(environment, 10);
+  if (CGRectIsEmpty(available)) return;
+  CGRect frame = NECallRepositionFloatingFrame(self.inAppSmallWindow.frame, self.previousAvailableFrame, available);
+  frame = [NECallLayoutContext interactiveFrame:frame forView:self.hostWindow];
+  if (!CGRectEqualToRect(self.inAppSmallWindow.frame, frame)) self.inAppSmallWindow.frame = frame;
+  self.previousAvailableFrame = available;
+}
+
 - (void)handlePanGesture:(UIPanGestureRecognizer *)gesture {
-  if (!self.inAppSmallWindow) {
-    return;
-  }
-
-  CGPoint translation = [gesture translationInView:gesture.view.superview];
-  CGPoint velocity = [gesture velocityInView:gesture.view.superview];
-
-  CGRect windowFrame = self.inAppSmallWindow.frame;
-  UIScreen *screen = UIScreen.mainScreen;
-  CGFloat screenWidth = screen.bounds.size.width;
-  CGFloat screenHeight = screen.bounds.size.height;
-  CGFloat margin = 10.0;
-
+  if (!self.inAppSmallWindow || !self.hostWindow) return;
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self.hostWindow];
+  CGRect available = NECallFloatingAvailableFrame(environment, 10);
+  if (CGRectIsEmpty(available)) return;
+  CGRect frame = self.inAppSmallWindow.frame;
   if (gesture.state == UIGestureRecognizerStateChanged) {
-    CGFloat newX = windowFrame.origin.x + translation.x;
-    CGFloat newY = windowFrame.origin.y + translation.y;
-
-    // 限制在屏幕范围内
-    newX = MAX(margin, MIN(newX, screenWidth - windowFrame.size.width - margin));
-    newY = MAX(54.0, MIN(newY, screenHeight - windowFrame.size.height - margin));
-
-    self.inAppSmallWindow.frame =
-        CGRectMake(newX, newY, windowFrame.size.width, windowFrame.size.height);
-    [gesture setTranslation:CGPointZero inView:gesture.view.superview];
-  } else if (gesture.state == UIGestureRecognizerStateEnded ||
-             gesture.state == UIGestureRecognizerStateCancelled) {
-    // 计算当前窗口中心点
-    CGPoint currentCenter = CGPointMake(windowFrame.origin.x + windowFrame.size.width / 2.0,
-                                        windowFrame.origin.y + windowFrame.size.height / 2.0);
-
-    // 计算到各边缘的距离
-    CGFloat distanceToLeft = currentCenter.x;
-    CGFloat distanceToRight = screenWidth - currentCenter.x;
-    CGFloat distanceToTop = currentCenter.y;
-    CGFloat distanceToBottom = screenHeight - currentCenter.y;
-
-    // 找到最近的边缘
-    CGFloat minDistance =
-        MIN(MIN(distanceToLeft, distanceToRight), MIN(distanceToTop, distanceToBottom));
-
-    CGFloat finalX = windowFrame.origin.x;
-    CGFloat finalY = windowFrame.origin.y;
-
-    // 根据最近的边缘确定目标位置
-    if (minDistance == distanceToLeft) {
-      // 吸附到左边缘
-      finalX = margin;
-    } else if (minDistance == distanceToRight) {
-      // 吸附到右边缘
-      finalX = screenWidth - windowFrame.size.width - margin;
-    } else if (minDistance == distanceToTop) {
-      // 吸附到上边缘
-      finalY = 54.0;  // 状态栏高度 + 间距
-    } else {
-      // 吸附到下边缘
-      finalY = screenHeight - windowFrame.size.height - margin;
-    }
-
-    // 执行吸附动画
-    [UIView animateWithDuration:0.3
-                          delay:0
-                        options:UIViewAnimationOptionCurveEaseOut
-                     animations:^{
-                       self.inAppSmallWindow.frame = CGRectMake(
-                           finalX, finalY, windowFrame.size.width, windowFrame.size.height);
-                     }
-                     completion:nil];
+    CGPoint translation = [gesture translationInView:self.hostWindow];
+    frame = CGRectOffset(frame, translation.x, translation.y);
+    [gesture setTranslation:CGPointZero inView:self.hostWindow];
+    self.inAppSmallWindow.frame = [NECallLayoutContext interactiveFrame:NECallClampFloatingFrame(frame, available)
+                                                              forView:self.hostWindow];
+  } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
+    CGFloat left = fabs(CGRectGetMinX(frame) - CGRectGetMinX(available));
+    CGFloat right = fabs(CGRectGetMaxX(available) - CGRectGetMaxX(frame));
+    CGFloat top = fabs(CGRectGetMinY(frame) - CGRectGetMinY(available));
+    CGFloat bottom = fabs(CGRectGetMaxY(available) - CGRectGetMaxY(frame));
+    CGFloat nearest = MIN(MIN(left,right),MIN(top,bottom));
+    if (nearest == left) frame.origin.x = CGRectGetMinX(available);
+    else if (nearest == right) frame.origin.x = CGRectGetMaxX(available) - frame.size.width;
+    else if (nearest == top) frame.origin.y = CGRectGetMinY(available);
+    else frame.origin.y = CGRectGetMaxY(available) - frame.size.height;
+    CGRect target = [NECallLayoutContext interactiveFrame:NECallClampFloatingFrame(frame,available) forView:self.hostWindow];
+    [UIView animateWithDuration:0.3 animations:^{ self.inAppSmallWindow.frame = target; }];
   }
 }
 

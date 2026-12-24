@@ -8,6 +8,83 @@
 #import "NEGroupUserViewCell.h"
 #import "NESectionHeaderView.h"
 
+@interface NEGroupUserFlowLayout : UICollectionViewFlowLayout
+@property(nonatomic) BOOL leftAligned;
+@end
+
+@implementation NEGroupUserFlowLayout
+
+- (NSArray<UICollectionViewLayoutAttributes *> *)leftAlignedAttributesFromSuperAttributes:
+    (NSArray<UICollectionViewLayoutAttributes *> *)superAttributes {
+  if (!self.leftAligned || superAttributes.count == 0) {
+    return superAttributes;
+  }
+  NSMutableArray<UICollectionViewLayoutAttributes *> *copied =
+      [NSMutableArray arrayWithCapacity:superAttributes.count];
+  NSMutableArray<UICollectionViewLayoutAttributes *> *cells = [NSMutableArray array];
+  for (UICollectionViewLayoutAttributes *attr in superAttributes) {
+    UICollectionViewLayoutAttributes *copy = [attr copy];
+    [copied addObject:copy];
+    if (copy.representedElementCategory == UICollectionElementCategoryCell) {
+      [cells addObject:copy];
+    }
+  }
+  [cells sortUsingComparator:^NSComparisonResult(UICollectionViewLayoutAttributes *a,
+                                                 UICollectionViewLayoutAttributes *b) {
+    if (fabs(a.frame.origin.y - b.frame.origin.y) > 1.0) {
+      return a.frame.origin.y < b.frame.origin.y ? NSOrderedAscending : NSOrderedDescending;
+    }
+    return a.indexPath.item < b.indexPath.item ? NSOrderedAscending : NSOrderedDescending;
+  }];
+
+  CGFloat currentY = -CGFLOAT_MAX;
+  CGFloat leftMargin = self.sectionInset.left;
+  for (UICollectionViewLayoutAttributes *attr in cells) {
+    if (fabs(attr.frame.origin.y - currentY) > 1.0) {
+      currentY = attr.frame.origin.y;
+      leftMargin = self.sectionInset.left;
+    }
+    CGRect frame = attr.frame;
+    frame.origin.x = leftMargin;
+    attr.frame = frame;
+    leftMargin = CGRectGetMaxX(frame) + self.minimumInteritemSpacing;
+  }
+  return copied;
+}
+
+- (NSArray<UICollectionViewLayoutAttributes *> *)layoutAttributesForElementsInRect:(CGRect)rect {
+  return [self leftAlignedAttributesFromSuperAttributes:[super layoutAttributesForElementsInRect:rect]];
+}
+
+- (UICollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)indexPath {
+  UICollectionViewLayoutAttributes *superAttr = [super layoutAttributesForItemAtIndexPath:indexPath];
+  if (!self.leftAligned || !superAttr || !self.collectionView) {
+    return superAttr;
+  }
+  CGRect rowRect = CGRectMake(0, superAttr.frame.origin.y - 1,
+                              self.collectionView.bounds.size.width,
+                              superAttr.frame.size.height + 2);
+  NSArray<UICollectionViewLayoutAttributes *> *rowAttrs =
+      [self leftAlignedAttributesFromSuperAttributes:[super layoutAttributesForElementsInRect:rowRect]];
+  for (UICollectionViewLayoutAttributes *attr in rowAttrs) {
+    if (attr.representedElementCategory == UICollectionElementCategoryCell &&
+        [attr.indexPath isEqual:indexPath]) {
+      return attr;
+    }
+  }
+  return superAttr;
+}
+
+- (BOOL)shouldInvalidateLayoutForBoundsChange:(CGRect)newBounds {
+  if (self.leftAligned && self.collectionView &&
+      !CGSizeEqualToSize(newBounds.size, self.collectionView.bounds.size)) {
+    return YES;
+  }
+  return [super shouldInvalidateLayoutForBoundsChange:newBounds];
+}
+
+@end
+
 @interface NEGroupUserController () <UICollectionViewDelegate,
                                      UICollectionViewDataSource,
                                      UICollectionViewDelegateFlowLayout>
@@ -23,10 +100,55 @@
 @property(nonatomic, assign) CGFloat bottomOffset;
 
 @property(nonatomic, assign) BOOL contentSizeObserverAdded;
+@property(nonatomic) BOOL ne_constrainedPreview;
+@property(nonatomic) BOOL ne_managesPreviewLayout;
 
 @end
 
 @implementation NEGroupUserController
+
+- (void)ne_setConstrainedPreviewPresentation:(BOOL)constrained {
+  self.ne_constrainedPreview = constrained;
+  self.ne_managesPreviewLayout |= constrained;
+  if (_collection && [_collection.collectionViewLayout isKindOfClass:[NEGroupUserFlowLayout class]]) {
+    NEGroupUserFlowLayout *layout = (NEGroupUserFlowLayout *)_collection.collectionViewLayout;
+    if (layout.leftAligned != constrained) {
+      layout.leftAligned = constrained;
+      [layout invalidateLayout];
+    }
+  }
+  [self.view setNeedsLayout];
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  if (self.ne_constrainedPreview) {
+    CGRect targetFrame = CGRectMake(20, 0, MAX(0, self.view.bounds.size.width - 40),
+                                    self.view.bounds.size.height);
+    BOOL sizeChanged = !CGSizeEqualToSize(self.collection.frame.size, targetFrame.size);
+    self.collection.frame = targetFrame;
+    if ([self.collection.collectionViewLayout isKindOfClass:[NEGroupUserFlowLayout class]]) {
+      NEGroupUserFlowLayout *layout = (NEGroupUserFlowLayout *)self.collection.collectionViewLayout;
+      if (!layout.leftAligned || sizeChanged) {
+        layout.leftAligned = YES;
+        [layout invalidateLayout];
+      }
+    }
+  } else if (self.ne_managesPreviewLayout) {
+    CGFloat top = NESectionHeaderView.height + self.space;
+    CGRect targetFrame = CGRectMake(20, top, MAX(0, self.view.bounds.size.width - 40),
+                                    MAX(0, self.view.bounds.size.height - top));
+    BOOL sizeChanged = !CGSizeEqualToSize(self.collection.frame.size, targetFrame.size);
+    self.collection.frame = targetFrame;
+    if ([self.collection.collectionViewLayout isKindOfClass:[NEGroupUserFlowLayout class]]) {
+      NEGroupUserFlowLayout *layout = (NEGroupUserFlowLayout *)self.collection.collectionViewLayout;
+      if (layout.leftAligned || sizeChanged) {
+        layout.leftAligned = NO;
+        [layout invalidateLayout];
+      }
+    }
+  }
+}
 
 - (instancetype)init {
   self = [super init];
@@ -88,9 +210,10 @@
 
 - (UICollectionView *)collection {
   if (_collection == nil) {
-    UICollectionViewFlowLayout *flowlayout = [[UICollectionViewFlowLayout alloc] init];
+    NEGroupUserFlowLayout *flowlayout = [[NEGroupUserFlowLayout alloc] init];
     flowlayout.minimumLineSpacing = 10;
     flowlayout.minimumInteritemSpacing = 10;
+    flowlayout.leftAligned = self.ne_constrainedPreview;
     _collection = [[UICollectionView alloc] initWithFrame:CGRectZero
                                      collectionViewLayout:flowlayout];
     _collection.delegate = self;
@@ -119,6 +242,10 @@
   UICollectionView *collection = _collection;
   if (object == collection) {
     if ([keyPath isEqualToString:@"contentSize"]) {
+      if (self.ne_managesPreviewLayout) {
+        [self.view setNeedsLayout];
+        return;
+      }
       if (self.view.frame.size.height == collection.contentSize.height +
                                              NESectionHeaderView.height + self.space +
                                              self.bottomOffset) {

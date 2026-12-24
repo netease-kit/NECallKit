@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 #import "NESingleToGroupInCallViewController.h"
+#import "NECallLayoutContext.h"
+#import "NECallAdaptiveControls.h"
 #import <NIMSDK/NIMSDK.h>
 #import <NEXKitBase/NEXKitBase.h>
 #import <NERtcSDK/NERtcSDK.h>
@@ -17,7 +19,11 @@
                                                    UICollectionViewDelegateFlowLayout>
 
 @property(nonatomic, strong) UICollectionView *collectionView;
+@property(nonatomic, strong) NECallViewPlacement *collectionPlacement;
 @property(nonatomic, strong) UILabel *timerLabel;
+@property(nonatomic, strong) NECallViewPlacement *ne_timerPlacement;
+@property(nonatomic, strong) UIFont *ne_originalTimerFont;
+@property(nonatomic, strong) NSDictionary *ne_originalTimerPresentation;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic, strong) NSMutableArray<NEGroupUser *> *members;
 @property(nonatomic, strong) NEGroupCallFlowLayout *layout;
@@ -54,6 +60,50 @@
 - (void)viewDidLoad {
   [super viewDidLoad];
   [self setupUI];
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self.view];
+  if (!environment.usesSideControls) {
+    if (self.ne_timerPlacement) {
+      [self.ne_timerPlacement restore];
+      if (self.ne_originalTimerFont) self.timerLabel.font = self.ne_originalTimerFont;
+      id background = self.ne_originalTimerPresentation[@"background"];
+      self.timerLabel.backgroundColor = background == NSNull.null ? nil : background;
+      self.timerLabel.layer.cornerRadius = [self.ne_originalTimerPresentation[@"radius"] doubleValue];
+      self.timerLabel.layer.masksToBounds = [self.ne_originalTimerPresentation[@"masksToBounds"] boolValue];
+      self.ne_originalTimerPresentation = nil;
+      self.ne_originalTimerFont = nil;
+      self.ne_timerPlacement = nil;
+    }
+    [self.collectionPlacement restore];
+    [self.layout ne_updateGroupLayoutEnvironment:environment];
+    return;
+  }
+  CGRect overlay = NECallOverlayFrame(environment);
+  if (CGRectIsEmpty(overlay)) return;
+  if (!self.ne_timerPlacement) {
+    self.ne_timerPlacement = [[NECallViewPlacement alloc] initWithView:self.timerLabel];
+    self.ne_originalTimerFont = self.timerLabel.font;
+    self.ne_originalTimerPresentation = @{
+      @"background": self.timerLabel.backgroundColor ?: NSNull.null,
+      @"radius": @(self.timerLabel.layer.cornerRadius),
+      @"masksToBounds": @(self.timerLabel.layer.masksToBounds)
+    };
+    self.timerLabel.font = [UIFont boldSystemFontOfSize:16];
+    self.timerLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+    self.timerLabel.layer.cornerRadius = 24;
+    self.timerLabel.layer.masksToBounds = YES;
+  }
+  CGFloat timerHeight = 48;
+  CGFloat timerWidth = MAX(67, [self.timerLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, timerHeight)].width + 16);
+  CGRect timerFrame = CGRectMake(CGRectGetMinX(overlay) + 24, CGRectGetMinY(overlay) + 24, timerWidth, timerHeight);
+  [self.ne_timerPlacement applyFrame:timerFrame];
+  if (!self.collectionPlacement) self.collectionPlacement = [[NECallViewPlacement alloc] initWithView:self.collectionView];
+  CGRect frame = self.view.bounds;
+  [self.collectionPlacement applyFrame:frame];
+  [self.layout ne_updateGroupLayoutEnvironment:environment];
 }
 
 - (void)setupUI {
@@ -248,6 +298,7 @@
 
 - (void)updateTimerLabel {
   self.timerLabel.text = [self timeFormatted:self.timerCount];
+  [self.view setNeedsLayout];
 }
 
 - (NSString *)timeFormatted:(NSInteger)totalSeconds {

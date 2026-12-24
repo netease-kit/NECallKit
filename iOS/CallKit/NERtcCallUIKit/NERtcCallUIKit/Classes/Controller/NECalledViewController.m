@@ -34,7 +34,7 @@
   [self.view addSubview:self.rejectBtn];
   [NSLayoutConstraint activateConstraints:@[
     [self.rejectBtn.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor
-                                                 constant:-self.view.frame.size.width / 4.0],
+                                                 constant:-100.0],
     [self.rejectBtn.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor
                                                 constant:-80 * self.factor],
     [self.rejectBtn.widthAnchor constraintEqualToConstant:self.buttonSize.width],
@@ -44,7 +44,7 @@
   [self.view addSubview:self.acceptBtn];
   [NSLayoutConstraint activateConstraints:@[
     [self.acceptBtn.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor
-                                                 constant:self.view.frame.size.width / 4.0],
+                                                 constant:100.0],
     [self.acceptBtn.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor
                                                 constant:-80 * self.factor],
     [self.acceptBtn.widthAnchor constraintEqualToConstant:self.buttonSize.width],

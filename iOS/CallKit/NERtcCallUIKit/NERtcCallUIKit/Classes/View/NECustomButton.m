@@ -3,8 +3,35 @@
 // found in the LICENSE file.
 
 #import "NECustomButton.h"
+#import "NECallAdaptiveControls.h"
+
+@interface NECustomButton ()
+@property(nonatomic, strong) NECallViewPlacement *adaptiveImagePlacement;
+@property(nonatomic, assign) BOOL originalTitleHidden;
+@property(nonatomic, assign) UIViewContentMode originalImageContentMode;
+@end
 
 @implementation NECustomButton
+
+- (void)ne_setIconOnlyPresentation:(BOOL)iconOnly {
+  if (iconOnly) {
+    if (!self.adaptiveImagePlacement) {
+      self.originalTitleHidden = self.titleLabel.hidden;
+      self.originalImageContentMode = self.imageView.contentMode;
+      self.adaptiveImagePlacement = [[NECallViewPlacement alloc] initWithView:self.imageView];
+    }
+    [self.adaptiveImagePlacement applyFrame:self.bounds];
+    self.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    self.titleLabel.hidden = YES;
+    self.maskBtn.accessibilityLabel = self.titleLabel.text;
+  } else if (self.adaptiveImagePlacement) {
+    [self.adaptiveImagePlacement restore];
+    self.adaptiveImagePlacement = nil;
+    self.titleLabel.hidden = self.originalTitleHidden;
+    self.imageView.contentMode = self.originalImageContentMode;
+  }
+}
+
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
   if (self) {

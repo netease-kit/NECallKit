@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 #import "NECallUIStateController.h"
+#import "NECallLayoutContext.h"
+#import "NECallStateAdaptiveLayout.h"
 #import <NECommonKit/NECommonKit-Swift.h>
 #import <NERtcCallKit/NERtcCallKit.h>
 #import <SDWebImage/SDWebImage.h>
@@ -59,6 +61,12 @@
 - (void)viewSafeAreaInsetsDidChange {
   [super viewSafeAreaInsetsDidChange];
   self.statusHeight = self.view.safeAreaInsets.top;
+  [self.view setNeedsLayout];
+}
+
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  [self ne_updateAdaptiveLayout];
 }
 
 /*
@@ -130,6 +138,7 @@ navigation
 }
 
 - (void)handlePanGesture:(UIPanGestureRecognizer *)panGesture {
+  if (!CGRectIsNull([NECallLayoutContext videoDivisionForView:self.view])) return;
   if (!self.smallVideoView || !self.smallVideoView.superview) {
     return;
   }
@@ -189,6 +198,7 @@ navigation
 
   // 更新位置
   self.smallVideoView.center = newCenter;
+  [self constrainAdaptiveSmallVideo];
 }
 
 - (void)handlePanGestureEndedWithVelocity:(CGPoint)velocity {
@@ -233,8 +243,17 @@ navigation
                       options:UIViewAnimationOptionCurveEaseOut
                    animations:^{
                      self.smallVideoView.center = targetCenter;
+                     [self constrainAdaptiveSmallVideo];
                    }
                    completion:nil];
+}
+
+- (void)constrainAdaptiveSmallVideo {
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self.view];
+  if (!environment.usesSideControls) return;
+  CGRect available = NECallSmallVideoAvailableFrame(environment, YES);
+  self.smallVideoView.frame = [NECallLayoutContext interactiveFrame:
+      NECallClampFloatingFrame(self.smallVideoView.frame, available) forView:self.view availableFrame:available];
 }
 
 - (UIImageView *)remoteAvatorView {

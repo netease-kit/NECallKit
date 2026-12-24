@@ -18,7 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property(nonatomic, weak) id<NEGroupCalledDelegate> delegate;
 
-- (instancetype)initWithCaller:(NEGroupUser *)caller;
+- (instancetype)initWithCaller:(nullable NEGroupUser *)caller;
+
+- (void)updateCaller:(nullable NEGroupUser *)caller;
 
 - (void)changeUsers:(NSArray<NEGroupUser *> *)users;
 

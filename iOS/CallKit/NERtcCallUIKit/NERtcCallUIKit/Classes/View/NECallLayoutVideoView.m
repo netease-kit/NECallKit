@@ -11,6 +11,8 @@
 #import "NECallKitUtil.h"
 #import "NECallStateManager.h"
 #import "NERtcCallUIKit.h"
+#import "NECallRenderConfig.h"
+#import "NECallVideoLayout.h"
 #import "NEVideoView.h"
 
 static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
@@ -43,6 +45,7 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
 
 /// 小画面是否已经设置了初始位置
 @property(nonatomic, assign) BOOL smallVideoViewInitialPositionSet;
+@property(nonatomic, strong) NECallVideoLayout *videoLayout;
 
 @end
 
@@ -263,6 +266,7 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
       kCallLayoutVideoViewTag, self.bigVideoView.coverView.hidden,
       self.smallVideoView.coverView.hidden, NSStringFromCGRect(self.smallVideoView.frame),
       NSStringFromCGPoint(self.smallVideoView.center));
+  [self applyCallUIConfig];
 }
 
 - (void)switchVideoView {
@@ -316,10 +320,12 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
       // 重置手动定位标记，因为隐藏了小画面
       self.smallVideoViewHasManualPosition = NO;
       self.smallVideoViewInitialPositionSet = NO;
+      self.videoLayout.hasManualPosition = NO;
     } else {
       [self removeCallingUI];
       // 当切换到正常模式时，如果之前没有手动定位，重置到默认位置
       self.smallVideoViewInitialPositionSet = NO;
+      self.videoLayout.hasManualPosition = NO;
       NEXKitBaseLogInfo(@"[%@] setShowLocalVideoOnly: reset smallVideoViewInitialPositionSet, "
                         @"calling setNeedsLayout",
                         kCallLayoutVideoViewTag);
@@ -333,87 +339,46 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
   }
 }
 
+- (void)safeAreaInsetsDidChange {
+  [super safeAreaInsetsDidChange];
+  [self setNeedsLayout];
+}
+
 - (void)layoutSubviews {
   [super layoutSubviews];
-
-  // 记录每次 layoutSubviews 的详细信息
-  NEXKitBaseLogInfo(
-      @"[%@] layoutSubviews: bounds=%@, showLocalVideoOnly=%d, smallVideoViewHasManualPosition=%d, "
-      @"smallVideoViewInitialPositionSet=%d, smallVideoView.frame=%@, smallVideoView.center=%@",
-      kCallLayoutVideoViewTag, NSStringFromCGRect(self.bounds), self.showLocalVideoOnly,
-      self.smallVideoViewHasManualPosition, self.smallVideoViewInitialPositionSet,
-      NSStringFromCGRect(self.smallVideoView.frame),
-      NSStringFromCGPoint(self.smallVideoView.center));
-
-  // 设置小画面的初始位置（只在没有手动定位时设置）
-  BOOL condition1 = !self.showLocalVideoOnly;
-  BOOL condition2 = !self.smallVideoViewHasManualPosition;
-  BOOL condition3 = (self.smallVideoView != nil);
-  BOOL condition4 = (self.smallVideoView.superview != nil);
-  BOOL condition5 = (self.bounds.size.width > 0);
-  BOOL condition6 = (self.bounds.size.height > 0);
-
-  NEXKitBaseLogInfo(
-      @"[%@] layoutSubviews: checking conditions, showLocalVideoOnly=%d, "
-      @"smallVideoViewHasManualPosition=%d, smallVideoView=%@, superview=%@, bounds.size=%@, "
-      @"allConditionsMet=%d",
-      kCallLayoutVideoViewTag, self.showLocalVideoOnly, self.smallVideoViewHasManualPosition,
-      self.smallVideoView ? @"exists" : @"nil", self.smallVideoView.superview ? @"exists" : @"nil",
-      NSStringFromCGSize(self.bounds.size),
-      (condition1 && condition2 && condition3 && condition4 && condition5 && condition6));
-
-  if (condition1 && condition2 && condition3 && condition4 && condition5 && condition6) {
-    CGFloat smallViewWidth = 90;
-    CGFloat smallViewHeight = 160;
-    CGFloat margin = 20;
-    CGFloat topSafeAreaInset = self.safeAreaInsets.top;
-
-    // 计算期望的 frame（右上角位置）
-    CGFloat expectedX = self.bounds.size.width - smallViewWidth - margin;
-    CGFloat expectedY = topSafeAreaInset + margin;
-    CGRect expectedFrame = CGRectMake(expectedX, expectedY, smallViewWidth, smallViewHeight);
-
-    // 检查当前位置是否与期望位置一致（允许 1 像素的误差）
-    CGRect currentFrame = self.smallVideoView.frame;
-    CGFloat deltaX = fabs(currentFrame.origin.x - expectedFrame.origin.x);
-    CGFloat deltaY = fabs(currentFrame.origin.y - expectedFrame.origin.y);
-
-    NEXKitBaseLogInfo(@"[%@] layoutSubviews: checking position, currentFrame=%@, expectedFrame=%@, "
-                      @"deltaX=%.2f, deltaY=%.2f, smallVideoViewInitialPositionSet=%d",
-                      kCallLayoutVideoViewTag, NSStringFromCGRect(currentFrame),
-                      NSStringFromCGRect(expectedFrame), deltaX, deltaY,
-                      self.smallVideoViewInitialPositionSet);
-
-    // 如果位置不正确（可能是首次设置，或者 bounds 变化后被重置），重新设置
-    // 注意：即使 smallVideoViewInitialPositionSet=YES，如果位置被重置了（比如 bounds
-    // 变化），也要重新设置
-    if (!self.smallVideoViewInitialPositionSet || deltaX > 1.0 || deltaY > 1.0) {
-      NEXKitBaseLogInfo(
-          @"[%@] layoutSubviews: before setting frame, smallVideoView.frame=%@, expectedFrame=%@, "
-          @"deltaX=%.2f, deltaY=%.2f, smallVideoViewInitialPositionSet=%d",
-          kCallLayoutVideoViewTag, NSStringFromCGRect(currentFrame),
-          NSStringFromCGRect(expectedFrame), deltaX, deltaY, self.smallVideoViewInitialPositionSet);
-      self.smallVideoView.frame = expectedFrame;
-      self.smallVideoViewInitialPositionSet = YES;
-
-      NEXKitBaseLogInfo(@"[%@] layoutSubviews: set initial position for smallVideoView, frame=%@",
-                        kCallLayoutVideoViewTag, NSStringFromCGRect(self.smallVideoView.frame));
-    } else {
-      NEXKitBaseLogInfo(@"[%@] layoutSubviews: position already correct, no need to update, "
-                        @"currentFrame=%@, expectedFrame=%@",
-                        kCallLayoutVideoViewTag, NSStringFromCGRect(currentFrame),
-                        NSStringFromCGRect(expectedFrame));
-    }
-  } else {
-    NEXKitBaseLogInfo(
-        @"[%@] layoutSubviews: skip setting initial position, showLocalVideoOnly=%d, "
-        @"smallVideoViewHasManualPosition=%d, smallVideoViewInitialPositionSet=%d, bounds.size=%@",
-        kCallLayoutVideoViewTag, self.showLocalVideoOnly, self.smallVideoViewHasManualPosition,
-        self.smallVideoViewInitialPositionSet, NSStringFromCGSize(self.bounds.size));
+  if (self.showLocalVideoOnly || !self.smallVideoView.superview) return;
+  if (!self.videoLayout) {
+    self.videoLayout = [[NECallVideoLayout alloc] initWithPrimaryView:self.bigVideoView secondaryView:self.smallVideoView];
   }
+  if (self.smallVideoViewHasManualPosition) self.videoLayout.hasManualPosition = YES;
+  [self.videoLayout updateInView:self];
+  self.smallVideoViewInitialPositionSet = YES;
 }
 
 #pragma mark - Calling/Called UI Setup
+
+#pragma mark - CallUIConfig
+
+- (void)applyCallUIConfig {
+  NECallRenderConfig *config = [NECallRenderConfigHolder config];
+  if (config == nil) {
+    return;
+  }
+  // 显隐布尔值已由调用方（UTS 层）按「模式默认值 + 显式覆盖」解析完成。
+  if (!config.showAvatar) {
+    _remoteAvatarView.hidden = YES;
+  }
+  if (!config.showNickname) {
+    _titleLabel.hidden = YES;
+  }
+  if (!config.showCallTips) {
+    _subTitleLabel.hidden = YES;
+  }
+  if (!config.showCameraOffTips) {
+    self.bigVideoView.titleLabel.hidden = YES;
+    self.smallVideoView.titleLabel.hidden = YES;
+  }
+}
 
 - (void)setupCallingUI {
   NEXKitBaseLogInfo(@"[%@] setupCallingUI, isCaller=%d", kCallLayoutVideoViewTag, self.isCaller);
@@ -654,6 +619,7 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
       ]];
     }
   }
+  [self applyCallUIConfig];
 }
 
 - (UIView *)getDefaultHeaderView:(NSString *)accid
@@ -705,6 +671,7 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
     videoView.titleLabel.text = @"";
     NEXKitBaseLogInfo(@"[%@] updateTitleForVideoView: clear title", kCallLayoutVideoViewTag);
   }
+  [self applyCallUIConfig];
 }
 
 #pragma mark - Property Setters
@@ -749,6 +716,7 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
 #pragma mark - Pan Gesture Handler
 
 - (void)handlePanGesture:(UIPanGestureRecognizer *)panGesture {
+  if (!CGRectIsNull([NECallLayoutContext videoDivisionForView:self])) return;
   // 如果只显示本地视频，不允许拖拽
   if (self.showLocalVideoOnly) {
     return;
@@ -816,6 +784,12 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
 
   // 更新位置（使用 center）
   self.smallVideoView.center = newCenter;
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self];
+  if (environment.usesSideControls) {
+    CGRect available = NECallSmallVideoAvailableFrame(environment, NO);
+    self.smallVideoView.frame = [NECallLayoutContext interactiveFrame:
+        NECallClampFloatingFrame(self.smallVideoView.frame, available) forView:self availableFrame:available];
+  }
 }
 
 - (void)handlePanGestureEndedWithVelocity:(CGPoint)velocity {
@@ -868,6 +842,12 @@ static NSString *const kCallLayoutVideoViewTag = @"CallLayoutVideoView";
                       options:UIViewAnimationOptionCurveEaseOut
                    animations:^{
                      self.smallVideoView.center = targetCenter;
+                     NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self];
+                     if (environment.usesSideControls) {
+                       CGRect available = NECallSmallVideoAvailableFrame(environment, NO);
+                       self.smallVideoView.frame = [NECallLayoutContext interactiveFrame:
+                           NECallClampFloatingFrame(self.smallVideoView.frame, available) forView:self availableFrame:available];
+                     }
                    }
                    completion:nil];
 }

@@ -16,6 +16,9 @@ typedef void (^InviteCompletion)(NSArray<NEUser *> *users);
 
 @property(nonatomic, copy, nullable) NSString *groupId;
 
+/// 新建群呼使用的超时时间，单位为秒，默认 30 秒。
+@property(nonatomic, assign) NSInteger groupTimeoutSeconds;
+
 // 已经在通话中的成员，在通话中选择成员使用
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NEUser *> *inCallUserDic;
 

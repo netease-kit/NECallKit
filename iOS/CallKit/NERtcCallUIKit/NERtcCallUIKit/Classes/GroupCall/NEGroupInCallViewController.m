@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 #import "NEGroupInCallViewController.h"
+#import "NECallLayoutContext.h"
+#import "NECallAdaptiveControls.h"
 #import <NEXKitBase/NEXKitBase.h>
 #import "NEGroupCallFlowLayout.h"
 #import "NEGroupUser+Private.h"
@@ -38,6 +40,13 @@
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  NECallLayoutEnvironment environment = [NECallLayoutContext environmentForView:self.view];
+  CGRect frame = CGRectMake(0, 40, self.view.bounds.size.width, MAX(0, self.view.bounds.size.height - 40));
+  if (environment.usesSideControls) {
+    frame = self.view.bounds;
+  }
+  if (!CGRectEqualToRect(self.collection.frame, frame)) self.collection.frame = frame;
+  [self.layout ne_updateGroupLayoutEnvironment:environment];
 }
 
 - (void)setupUI {

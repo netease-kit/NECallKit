@@ -29,9 +29,16 @@ static NSString *const kCallLayoutTag = @"CallLayout";
 
 @implementation NECallLayout
 
+static __weak NECallLayout *sCurrentLayout = nil;
+
++ (nullable instancetype)currentLayout {
+  return sCurrentLayout;
+}
+
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
+    sCurrentLayout = self;
     NEXKitBaseLogInfo(@"[%@] initWithFrame: %@", kCallLayoutTag, NSStringFromCGRect(frame));
     // 从 NECallStateManager 读取当前通话类型和状态
     NECallStateManager *stateManager = [NECallStateManager sharedInstance];
@@ -53,6 +60,9 @@ static NSString *const kCallLayoutTag = @"CallLayout";
 }
 
 - (void)dealloc {
+  if (sCurrentLayout == self) {
+    sCurrentLayout = nil;
+  }
   [[NSNotificationCenter defaultCenter] removeObserver:self];
   // 移除代理
   [[NECallStateManager sharedInstance] removeDelegate:self];
@@ -538,6 +548,15 @@ static NSString *const kCallLayoutTag = @"CallLayout";
               }
             }];
   }
+}
+
+- (void)switchView {
+  NEXKitBaseLogInfo(@"[%@] switchView", kCallLayoutTag);
+  if (self.videoView == nil) {
+    NEXKitBaseLogInfo(@"[%@] switchView ignored: videoView is nil", kCallLayoutTag);
+    return;
+  }
+  [self.videoView switchVideoView];
 }
 
 @end
